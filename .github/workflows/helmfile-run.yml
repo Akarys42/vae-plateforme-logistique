@@ -8,7 +8,7 @@
 #
 # Kubernetes access: a one-hour token of the platform-deployer service account (created
 # by Ansible with the cluster); no cluster credential is stored in GitHub.
-name: helmfile-run
+name: helmfile run (reusable)
 
 on:
   workflow_call:

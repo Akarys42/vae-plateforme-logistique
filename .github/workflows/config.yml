@@ -9,7 +9,7 @@
 #                  the real run, once the dry run has been read;
 #   manual run     one environment, with or without dry run (a new environment, just
 #                  created by the infra pipeline, cannot be dry-run: nothing exists yet).
-name: config
+name: Server configuration (Ansible)
 
 on:
   pull_request:

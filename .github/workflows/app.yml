@@ -9,7 +9,7 @@
 #
 # Images are tagged with the commit (12 characters) and the ECR repositories are
 # immutable: the image tested and analysed here is the one deployed everywhere.
-name: app
+name: Application (build and deploy)
 
 on:
   pull_request:

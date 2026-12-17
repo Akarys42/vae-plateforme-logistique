@@ -10,7 +10,7 @@
 #                  through the bastion; preprod first, then prod, whose GitHub environment
 #                  asks for an approval before the diff and again before the apply;
 #   manual run     one environment, with or without diff first.
-name: platform
+name: Cluster components (helmfile)
 
 on:
   pull_request:

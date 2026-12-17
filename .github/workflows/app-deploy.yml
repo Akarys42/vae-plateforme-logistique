@@ -7,7 +7,7 @@
 # credential is stored in GitHub (scripts/ci/cluster-access.sh).
 # Automatic rollback (HA9): helm upgrade --rollback-on-failure (Helm 4 name of
 # --atomic) puts the previous release back if the new one does not become ready.
-name: app-deploy
+name: Application deployment (reusable)
 
 on:
   workflow_call:

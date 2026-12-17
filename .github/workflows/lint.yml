@@ -1,6 +1,6 @@
 # Checks of the pipeline code itself (phase 6): workflows (actionlint) and shell
 # scripts (shellcheck), on every pull request and on main. No AWS access.
-name: lint
+name: Pipeline code checks
 
 on:
   pull_request:

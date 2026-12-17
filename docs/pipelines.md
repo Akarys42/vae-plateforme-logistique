@@ -5,14 +5,14 @@ les composants du cluster et l'application (dossier de conception, section 6), u
 outil : Terraform, Ansible, Helm (helmfile) et Helm (chart de l'application). Ils tournent sur les runners hébergés
 par GitHub, sans serveur de livraison à maintenir, et n'ont aucune clé d'accès permanente.
 
-| Pipeline | Fichier | Déclencheurs | Étapes |
-| --- | --- | --- | --- |
-| infra | `.github/workflows/infra.yml` | demande de fusion sur `terraform/`, `main` sur `terraform/platform/`, lancement manuel | formatage, validation, tests hors ligne, Checkov, plan commenté dans la demande, apply après approbation |
-| config | `.github/workflows/config.yml` (+ `ansible-run.yml`) | demande de fusion et `main` sur `ansible/`, lancement manuel | ansible-lint, contrôle de syntaxe, exécution à blanc `--check --diff`, exécution réelle par le bastion |
-| platform | `.github/workflows/platform.yml` (+ `helmfile-run.yml`) | demande de fusion et `main` sur `helm/platform/`, lancement manuel | rendu de toutes les releases et kubeconform, promtool, `helmfile diff`, `helmfile apply` par le bastion |
-| app | `.github/workflows/app.yml` (+ `app-deploy.yml`) | demande de fusion et `main` sur `app/` et `helm/logistics/`, étiquette `v*`, lancement manuel | tests, contrôle du chart, construction, Trivy bloquant, envoi vers ECR, préproduction, approbation, production, retour arrière automatique |
-| lint | `.github/workflows/lint.yml` | demande de fusion et `main` sur `.github/` et `scripts/` | actionlint et shellcheck du code des pipelines |
-| gitleaks | `.github/workflows/gitleaks.yml` | toute demande de fusion, `main` | détection de secrets dans tout l'historique (phase 0) |
+| Pipeline | Nom dans GitHub | Fichier | Déclencheurs | Étapes |
+| --- | --- | --- | --- | --- |
+| infra | Infrastructure (Terraform) | `.github/workflows/infra.yml` | demande de fusion sur `terraform/`, `main` sur `terraform/platform/`, lancement manuel | formatage, validation, tests hors ligne, Checkov, plan commenté dans la demande, apply après approbation |
+| config | Server configuration (Ansible) | `.github/workflows/config.yml` (+ `ansible-run.yml`) | demande de fusion et `main` sur `ansible/`, lancement manuel | ansible-lint, contrôle de syntaxe, exécution à blanc `--check --diff`, exécution réelle par le bastion |
+| platform | Cluster components (helmfile) | `.github/workflows/platform.yml` (+ `helmfile-run.yml`) | demande de fusion et `main` sur `helm/platform/`, lancement manuel | rendu de toutes les releases et kubeconform, promtool, `helmfile diff`, `helmfile apply` par le bastion |
+| app | Application (build and deploy) | `.github/workflows/app.yml` (+ `app-deploy.yml`) | demande de fusion et `main` sur `app/` et `helm/logistics/`, étiquette `v*`, lancement manuel | tests, contrôle du chart, construction, Trivy bloquant, envoi vers ECR, préproduction, approbation, production, retour arrière automatique |
+| lint | Pipeline code checks | `.github/workflows/lint.yml` | demande de fusion et `main` sur `.github/` et `scripts/` | actionlint et shellcheck du code des pipelines |
+| gitleaks | Secret detection (Gitleaks) | `.github/workflows/gitleaks.yml` | toute demande de fusion, `main` | détection de secrets dans tout l'historique (phase 0) |
 
 ## Accès à AWS : un rôle par pipeline, par OIDC (SEC4, SEC5)
 

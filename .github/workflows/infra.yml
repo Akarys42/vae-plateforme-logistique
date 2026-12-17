@@ -11,7 +11,7 @@
 # AWS access by OIDC federation, one IAM role per step (terraform/bootstrap/roles.tf):
 # infra-plan is read-only, infra-apply is only reachable from an <env>-infra
 # environment, hence after a manual approval. No access key is stored in GitHub.
-name: infra
+name: Infrastructure (Terraform)
 
 on:
   pull_request:

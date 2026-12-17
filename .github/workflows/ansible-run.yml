@@ -4,7 +4,7 @@
 #   mode apply   real run.
 # The GitHub environment (preprod or prod) gives the secrets (pipeline SSH key, vault
 # password) and, for prod, asks for an approval before the job starts.
-name: ansible-run
+name: Ansible run (reusable)
 
 on:
   workflow_call:
