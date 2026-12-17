@@ -123,6 +123,10 @@ jobs:
   preprod-check:
     needs: environments
     if: needs.environments.outputs.preprod == 'true' && (github.event_name == 'push' || inputs.dry-run)
+    # OIDC to AWS in the called job: a caller grants at most what its jobs may use.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/ansible-run.yml
     with:
       environment: preprod
@@ -135,6 +139,10 @@ jobs:
     if: >-
       !cancelled() && needs.environments.outputs.preprod == 'true' &&
       contains(fromJSON('["success", "skipped"]'), needs.preprod-check.result)
+    # OIDC to AWS in the called job: a caller grants at most what its jobs may use.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/ansible-run.yml
     with:
       environment: preprod
@@ -148,6 +156,10 @@ jobs:
       !cancelled() && needs.environments.outputs.prod == 'true' &&
       contains(fromJSON('["success", "skipped"]'), needs.preprod-apply.result) &&
       (github.event_name == 'push' || inputs.dry-run)
+    # OIDC to AWS in the called job: a caller grants at most what its jobs may use.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/ansible-run.yml
     with:
       environment: prod
@@ -161,6 +173,10 @@ jobs:
       !cancelled() && needs.environments.outputs.prod == 'true' &&
       contains(fromJSON('["success", "skipped"]'), needs.preprod-apply.result) &&
       contains(fromJSON('["success", "skipped"]'), needs.prod-check.result)
+    # OIDC to AWS in the called job: a caller grants at most what its jobs may use.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/ansible-run.yml
     with:
       environment: prod
