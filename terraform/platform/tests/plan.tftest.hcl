@@ -130,9 +130,11 @@ run "pipeline_key_in_cloud_init" {
 run "no_pipeline_key_no_user_data" {
   command = plan
 
+  # Set explicitly: the infra pipeline exports TF_VAR_pipeline_ssh_public_key.
   variables {
-    vpc_cidr         = "10.10.0.0/16"
-    public_hostnames = ["preprod.example.test"]
+    vpc_cidr                = "10.10.0.0/16"
+    public_hostnames        = ["preprod.example.test"]
+    pipeline_ssh_public_key = ""
   }
 
   assert {
