@@ -61,6 +61,7 @@ variable "admin_cidrs" {
 variable "allow_bastion_access_from_any_ip" {
   description = "VAE only: allow SSH to the bastion from any IP address, for access from the exam room. Would not exist in a real deployment."
   type        = bool
+  default     = false
 }
 
 variable "ssh_public_key" {
