@@ -1,0 +1,16 @@
+# Gitleaks configuration: default rules plus explicit exceptions.
+title = "vae-plateforme-logistique"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Example files without real secret, and secrets encrypted by kubeseal"
+paths = [
+  '''(^|/)[^/]*\.tfvars\.example$''',
+  '''(^|/)\.env\.example$''',
+  # SealedSecrets values: RSA-encrypted, only the cluster's controller can decrypt them.
+  '''(^|/)helm/logistics/environments/[a-z]+\.secrets\.yaml$''',
+  # Fake values used to render the platform without the vault (environment "ci").
+  '''(^|/)helm/platform/environments/ci-secrets\.yaml$''',
+]

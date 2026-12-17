@@ -1,0 +1,5 @@
+# Unix line endings for everything that runs on Linux (CI, bastion, containers)
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary

@@ -1,0 +1,68 @@
+# --- Terraform: state, plans, caches and local variables ---
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+# Environment variables of the platform stack: sizes only, no secret.
+!terraform/platform/environments/*.tfvars
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# --- Keys, certificates and secrets ---
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.env
+.env.*
+!.env.example
+*.secret
+secrets/
+.vault_pass*
+vault-password*
+
+# --- Ansible: generated inventories and files ---
+# (vault.yml is committed: it is encrypted with Ansible Vault)
+ansible/inventories/generated/
+ansible/.kube/
+*.retry
+.ansible/
+
+# --- Kubernetes ---
+kubeconfig*
+*.kubeconfig
+
+# --- Application ---
+node_modules/
+dist/
+coverage/
+
+# --- Workstations ---
+.idea/
+.venv/
+venv/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Session logs (make up / make down) ---
+.logs/
+
+# --- Logbook: personal working notes, kept out of the repository ---
+/journal.md
+
+# --- Check command outputs ---
+checks/
