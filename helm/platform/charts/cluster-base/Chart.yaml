@@ -1,0 +1,8 @@
+apiVersion: v2
+name: cluster-base
+description: >-
+  Namespaces with their Pod Security Standards level, service accounts and RBAC,
+  default-deny NetworkPolicies and the Sealed Secrets key of the cluster (3.2).
+type: application
+version: 1.0.0
+kubeVersion: ">=1.33.0-0"

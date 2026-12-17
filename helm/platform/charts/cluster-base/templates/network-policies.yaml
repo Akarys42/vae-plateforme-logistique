@@ -1,0 +1,307 @@
+# NetworkPolicies (SEC1): everything is refused in the app, ingress and restore
+# namespaces, then only the flows of the design document are opened. Calico enforces
+# them. The kubelet probes come from the pod's own node and are always allowed.
+{{- $v := .Values }}
+{{- $vpcCidr := required "vpcCidr is required" $v.vpcCidr }}
+{{- $ingressController := toYaml $v.ingressController.labels }}
+{{- range list $v.appNamespace $v.ingressNamespace $v.restoreNamespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: {{ . }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: {{ . }}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - {{- include "cluster-base.namespace" "kube-system" | nindent 10 }}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+{{- end }}
+
+# --- Namespace {{ $v.ingressNamespace }}: entry point of the application (F2) ------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: controller-from-load-balancer
+  namespace: {{ $v.ingressNamespace }}
+spec:
+  podSelector:
+    matchLabels: {{- $ingressController | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    # The public load balancer keeps the client address (access logs, SEC6): any source,
+    # HTTP and HTTPS only.
+    - from:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        {{- range $v.ingressController.ports }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    - from:
+        - {{- include "cluster-base.namespace" $v.monitoringNamespace | nindent 10 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.ingressController.metricsPort }} }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: controller-to-backends
+  namespace: {{ $v.ingressNamespace }}
+spec:
+  podSelector:
+    matchLabels: {{- $ingressController | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    # Front, API and Let's Encrypt challenge pods of the application.
+    - to:
+        - {{- include "cluster-base.namespace" $v.appNamespace | nindent 10 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.front.port }} }
+        - { protocol: TCP, port: {{ $v.api.port }} }
+        - { protocol: TCP, port: {{ $v.acmeSolverPort }} }
+    # Grafana and the oauth2-proxy of Prometheus and Alertmanager (phase 7).
+    - to:
+        - {{- include "cluster-base.namespace" $v.monitoringNamespace | nindent 10 }}
+    # Kubernetes API (Ingress, Service and Secret watches).
+    - to:
+        - ipBlock:
+            cidr: {{ $vpcCidr }}
+      ports:
+        - { protocol: TCP, port: {{ $v.apiServerPort }} }
+
+# --- Namespace {{ $v.appNamespace }}: front, API, database (F7) ------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: front-from-ingress
+  namespace: {{ $v.appNamespace }}
+spec:
+  podSelector:
+    matchLabels: {{- toYaml $v.front.labels | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - {{- include "cluster-base.namespace" $v.ingressNamespace | nindent 10 }}
+          podSelector:
+            matchLabels: {{- $ingressController | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.front.port }} }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-from-ingress
+  namespace: {{ $v.appNamespace }}
+spec:
+  podSelector:
+    matchLabels: {{- toYaml $v.api.labels | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - {{- include "cluster-base.namespace" $v.ingressNamespace | nindent 10 }}
+          podSelector:
+            matchLabels: {{- $ingressController | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.api.port }} }
+    # Prometheus reads /metrics on the API port (phase 7).
+    - from:
+        - {{- include "cluster-base.namespace" $v.monitoringNamespace | nindent 10 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.api.port }} }
+---
+# F7: the API is the only client of the database, on port {{ $v.database.port }}.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-to-database
+  namespace: {{ $v.appNamespace }}
+spec:
+  podSelector:
+    matchLabels: {{- toYaml $v.api.labels | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $v.database.cluster }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.port }} }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: database
+  namespace: {{ $v.appNamespace }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $v.database.cluster }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # F7: the API only (no other pod of the namespace).
+    - from:
+        - podSelector:
+            matchLabels: {{- toYaml $v.api.labels | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.port }} }
+    # Streaming replication between the instances of the cluster.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $v.database.cluster }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.port }} }
+    # The CloudNativePG operator reads the status of each instance.
+    - from:
+        - {{- include "cluster-base.namespace" $v.cnpgNamespace | nindent 10 }}
+          podSelector:
+            matchLabels: {{- toYaml $v.cnpgOperatorLabels | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.statusPort }} }
+    # PostgreSQL exporter of each instance (phase 7).
+    - from:
+        - {{- include "cluster-base.namespace" $v.monitoringNamespace | nindent 10 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.metricsPort }} }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $v.database.cluster }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.port }} }
+    # The instance manager watches its Cluster resource through the Kubernetes API.
+    - to:
+        - ipBlock:
+            cidr: {{ $vpcCidr }}
+      ports:
+        - { protocol: TCP, port: {{ $v.apiServerPort }} }
+    {{- include "cluster-base.backupEgress" . | nindent 4 }}
+---
+# Let's Encrypt HTTP-01 challenge: served through the ingress controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: acme-solver-from-ingress
+  namespace: {{ $v.appNamespace }}
+spec:
+  podSelector:
+    matchLabels:
+      acme.cert-manager.io/http01-solver: "true"
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - {{- include "cluster-base.namespace" $v.ingressNamespace | nindent 10 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.acmeSolverPort }} }
+
+# --- Namespace {{ $v.restoreNamespace }}: point-in-time restore tests -------------
+# The restored cluster only reads the backups of the application: no client may reach it
+# (checks go through "kubectl exec"), it never reaches the production database.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: database
+  namespace: {{ $v.restoreNamespace }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $v.restoreCluster }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $v.restoreCluster }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.port }} }
+    - from:
+        - {{- include "cluster-base.namespace" $v.cnpgNamespace | nindent 10 }}
+          podSelector:
+            matchLabels: {{- toYaml $v.cnpgOperatorLabels | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.statusPort }} }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $v.restoreCluster }}
+      ports:
+        - { protocol: TCP, port: {{ $v.database.port }} }
+    - to:
+        - ipBlock:
+            cidr: {{ $vpcCidr }}
+      ports:
+        - { protocol: TCP, port: {{ $v.apiServerPort }} }
+    {{- include "cluster-base.backupEgress" . | nindent 4 }}
+
+# --- Namespace {{ $v.monitoringNamespace }} (phase 7) ----------------------------------------
+# Incoming traffic refused except from the namespace itself and the ingress controller
+# (Grafana). Outgoing traffic stays open: Prometheus scrapes every node and namespace.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ $v.monitoringNamespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace-and-ingress
+  namespace: {{ $v.monitoringNamespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - {{- include "cluster-base.namespace" $v.ingressNamespace | nindent 10 }}
+          podSelector:
+            matchLabels: {{- $ingressController | nindent 14 }}
+---
+# Admission webhook of the Prometheus operator: the API servers check every
+# PrometheusRule, ServiceMonitor, PodMonitor and Probe before storing it. They run on the
+# control plane nodes (host network): their traffic arrives from the VPC, or from the
+# Calico tunnel address of the node (pod range).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: operator-webhook-from-api-server
+  namespace: {{ $v.monitoringNamespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: kube-prometheus-stack-operator
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: {{ $vpcCidr }}
+        - ipBlock:
+            cidr: {{ $v.podCidr }}
+      ports:
+        - { protocol: TCP, port: {{ $v.monitoringWebhookPort }} }

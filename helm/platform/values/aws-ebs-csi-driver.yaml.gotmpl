@@ -1,0 +1,31 @@
+# EBS CSI driver: credentials from the node IAM role (AmazonEBSCSIDriverPolicy,
+# phase 1). The gp3 StorageClass is the default one: encrypted volumes, created in the zone
+# of the pod, extensible, tagged for the daily snapshot policy (Snapshot=daily, phase 1)
+# and for the clean-up of "make down" (Lifecycle=ephemeral).
+controller:
+  region: {{ .Values.awsRegion }}
+  replicaCount: 2
+  k8sTagClusterId: vae-{{ .Values.environment }}
+  extraVolumeTags:
+    Project: {{ .Values.project }}
+    Environment: {{ .Values.environment }}
+    Lifecycle: ephemeral
+    ManagedBy: ebs-csi-driver
+  resources:
+    requests: { cpu: 10m, memory: 40Mi }
+    limits: { memory: 256Mi }
+node:
+  # Volumes are only attached to the worker nodes.
+  tolerateAllTaints: false
+storageClasses:
+  - name: gp3
+    annotations:
+      storageclass.kubernetes.io/is-default-class: "true"
+    volumeBindingMode: WaitForFirstConsumer
+    reclaimPolicy: Delete
+    allowVolumeExpansion: true
+    parameters:
+      type: gp3
+      encrypted: "true"
+      csi.storage.k8s.io/fstype: ext4
+      tagSpecification_1: Snapshot=daily

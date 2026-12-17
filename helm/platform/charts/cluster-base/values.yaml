@@ -1,0 +1,73 @@
+# Cluster security base (SEC1, SEC4). Values given by helmfile:
+# values/cluster-base.yaml.gotmpl (address ranges, Sealed Secrets key from the vault).
+
+# --- Namespaces and Pod Security Standards --------------------------------------
+# enforce: level refused at admission; audit and warn always "restricted", so that any pod
+# below it is reported. "monitoring" is privileged because the node exporter reads the host
+# (hostNetwork, hostPID, hostPath): no other namespace needs it.
+podSecurityVersion: latest
+namespaces:
+  - { name: app, enforce: restricted, description: Logistics application and its database }
+  - { name: ingress, enforce: restricted, description: NGINX Ingress Controller }
+  - { name: monitoring, enforce: privileged, description: "Prometheus, Alertmanager, Grafana (phase 7)" }
+  - { name: cert-manager, enforce: restricted, description: cert-manager }
+  - { name: sealed-secrets, enforce: restricted, description: Sealed Secrets controller }
+  - { name: cnpg-system, enforce: restricted, description: CloudNativePG operator and Barman Cloud plugin }
+  - { name: restore, enforce: restricted, description: Isolated database restore tests }
+
+# Namespaces used by the NetworkPolicies below.
+appNamespace: app
+ingressNamespace: ingress
+monitoringNamespace: monitoring
+cnpgNamespace: cnpg-system
+# Point-in-time restore tests: no route from the application or the ingress
+# controller, its own NetworkPolicies.
+restoreNamespace: restore
+restoreCluster: logistics-db-restore
+
+# --- RBAC -------------------------------------------------------------------------
+# One service account per application component, without any API permission and without
+# token in the pods (they never call the Kubernetes API).
+appServiceAccounts: [front, api]
+# Service account of the app pipeline (phase 6): deploys the application chart in the app
+# namespace only. It may not change NetworkPolicies, Roles or the namespace itself.
+appDeployer: app-deployer
+
+# --- Application labels and ports ---------------------------------------------------
+# The application chart (helm/logistics) uses these labels and ports.
+front: { labels: { app.kubernetes.io/name: front }, port: 8080 }
+api: { labels: { app.kubernetes.io/name: api }, port: 3000 }
+# PostgreSQL cluster managed by CloudNativePG (phase 5): its pods carry cnpg.io/cluster.
+database:
+  cluster: logistics-db
+  port: 5432
+  statusPort: 8000
+  metricsPort: 9187
+# HTTP-01 solver pods created by cert-manager next to the Ingress being certified.
+acmeSolverPort: 8089
+
+ingressController:
+  labels: { app.kubernetes.io/name: nginx-ingress }
+  ports: [80, 443]
+  metricsPort: 9113
+cnpgOperatorLabels: { app.kubernetes.io/name: cloudnative-pg }
+# Admission webhook of the Prometheus operator (phase 7), called by the API servers.
+monitoringWebhookPort: 10250
+
+# Kubernetes API, as seen by a NetworkPolicy: the API servers listen on the control plane
+# nodes (port 6443), inside the VPC.
+vpcCidr: ""
+podCidr: 192.168.0.0/16
+apiServerPort: 6443
+# Instance metadata service: temporary credentials of the node IAM role, used by the
+# Barman Cloud sidecar of the PostgreSQL pods to write to S3 (phase 5, hop limit 2).
+instanceMetadataCidr: 169.254.169.254/32
+
+# --- Sealed Secrets key -------------------------------------------------------------
+# Certificate and private key from Ansible Vault: the same key in every new cluster, so the
+# SealedSecrets committed in the repository stay readable after "make down" / "make up".
+# Created before the controller (release sealed-secrets), which then uses it.
+sealedSecrets:
+  namespace: sealed-secrets
+  tlsCrt: ""
+  tlsKey: ""

@@ -1,0 +1,146 @@
+# The eight alerts of the design document (C10, BF9). Label notify=email sends
+# them through Amazon SES (helm/platform/values/alertmanager.yaml.gotmpl); component groups them and lets
+# a critical alert silence the warnings of the same component. Every critical alert links
+# to its procedure in docs/fiches/.
+groups:
+  - name: vae-application
+    # Evaluated every 15 s: with the 30 s probe and the 10 s wait of Alertmanager, a
+    # complete outage is e-mailed within about 1 min 30 s (SLO3: under 2 minutes).
+    interval: 15s
+    rules:
+      # Probe failing for 1 minute: both probes of the last minute failed (no "for":
+      # the window already holds the duration, and "for" would add an evaluation delay).
+      - alert: ApplicationUnreachable
+        expr: max without (instance) (max_over_time(probe_success{service="logistics"}[1m])) == 0
+        labels:
+          severity: critical
+          component: application
+          notify: email
+          ref: SLO1 SLO3
+        annotations:
+          summary: Application injoignable depuis Internet
+          description: >-
+            La sonde externe de l'adresse publique échoue depuis au moins 1 minute : DNS,
+            répartiteur public, Ingress, API ou base de données.
+          runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/application-injoignable.md
+
+      - alert: ApiLatencyHigh
+        expr: slo:api_request_duration_seconds:p95_5m > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          component: application
+          notify: email
+          ref: SLO2
+        annotations:
+          summary: Temps de réponse de l'API au-dessus de l'objectif
+          description: >-
+            Le 95e centile du temps de réponse de l'API est de {{ $value | humanizeDuration }}
+            depuis 5 minutes (objectif : moins de 500 ms).
+
+      - alert: ApiErrorRateHigh
+        expr: slo:api_requests_errors:ratio_rate5m > 0.02
+        for: 5m
+        labels:
+          severity: critical
+          component: application
+          notify: email
+          ref: BF8
+        annotations:
+          summary: Taux d'erreurs 5xx de l'API trop élevé
+          description: >-
+            {{ $value | humanizePercentage }} des requêtes de l'API échouent (5xx) depuis
+            5 minutes (seuil : 2 %).
+          runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/erreurs-api.md
+
+      - alert: TlsCertificateExpiringSoon
+        expr: min without (instance) (probe_ssl_earliest_cert_expiry{service="logistics"}) - time() < 14 * 86400
+        for: 10m
+        labels:
+          severity: warning
+          component: application
+          notify: email
+          ref: SEC3
+        annotations:
+          summary: Certificat TLS proche de l'expiration
+          description: >-
+            Le certificat de l'application expire dans {{ $value | humanizeDuration }}
+            (seuil : 14 jours). cert-manager aurait dû le renouveler 30 jours avant.
+
+  - name: vae-infrastructure
+    interval: 30s
+    rules:
+      # The node exporter of every server, Kubernetes nodes included, stops answering:
+      # immediate (kube-state-metrics, the alternative, may itself run on the lost node).
+      - alert: NodeDown
+        expr: up{job="node-exporter"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: infrastructure
+          notify: email
+          ref: HA2
+        annotations:
+          summary: Serveur indisponible
+          description: >-
+            Le nœud {{ $labels.node }} ({{ $labels.instance }}) ne répond plus depuis
+            2 minutes.
+          runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/noeud-indisponible.md
+
+      - alert: DiskSpaceHigh
+        expr: |
+          (
+            1 - node_filesystem_avail_bytes{job="node-exporter", fstype!~"tmpfs|ramfs"}
+              / node_filesystem_size_bytes{job="node-exporter", fstype!~"tmpfs|ramfs"}
+          ) > 0.8
+          or
+          kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          component: infrastructure
+          notify: email
+          ref: VOL3
+        annotations:
+          summary: Espace disque utilisé à plus de 80 %
+          description: >-
+            {{ with $labels.persistentvolumeclaim }}Volume {{ . }}{{ else }}Système de fichiers
+            {{ $labels.mountpoint }} du nœud {{ $labels.node }}{{ end }} :
+            {{ $value | humanizePercentage }} utilisés.
+
+  - name: vae-database
+    interval: 30s
+    rules:
+      - alert: DatabaseReplicationLag
+        expr: max by (namespace, pod) (cnpg_pg_replication_lag{namespace="app"}) > 30
+        for: 2m
+        labels:
+          severity: warning
+          component: database
+          notify: email
+          ref: HA7
+        annotations:
+          summary: Retard de réplication PostgreSQL
+          description: >-
+            La réplique {{ $labels.pod }} a {{ $value | humanizeDuration }} de retard sur
+            l'instance principale (seuil : 30 secondes).
+
+      # Last base backup recorded by the Barman Cloud plugin, or none at all. The 30
+      # minutes leave time for the first backup, taken as soon as the cluster exists.
+      - alert: DatabaseBackupMissing
+        expr: |
+          time() - max by (namespace) (barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{namespace="app"}) > 86400
+          or
+          absent(barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{namespace="app"})
+        for: 30m
+        labels:
+          severity: critical
+          component: database
+          notify: email
+          ref: HA8 SLO4
+        annotations:
+          summary: Aucune sauvegarde réussie de la base depuis 24 heures
+          description: >-
+            La dernière sauvegarde de base réussie vers S3 date de plus de 24 heures, ou
+            aucune n'est connue.
+          runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/sauvegarde-manquante.md

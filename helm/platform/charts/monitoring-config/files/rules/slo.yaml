@@ -1,0 +1,71 @@
+# Service level indicators (C9, SLO1 SLO2, BF8). Prometheus rule file format:
+# checked and tested by promtool (make lint-monitoring), wrapped into a PrometheusRule by
+# templates/rules.yaml.j2. Every series is named slo:<what>:<window>.
+#
+#   SLO1  availability of the application, monthly          objective 99.9 %
+#   SLO2  95th percentile of the API response time            objective < 500 ms
+#         error rate of the API (5xx)                         alert above 2 %
+#
+# Availability is measured by the external probe (probe_success, every 30 s, through the
+# public entry point down to the database): it also counts the outages where the API
+# answers nothing at all, which no request counter can see. Latency and errors come from
+# the request histogram of the API (http_request_duration_seconds, every replica).
+groups:
+  - name: slo-availability
+    interval: 30s
+    rules:
+      - record: slo:availability:objective
+        expr: vector(0.999)
+      - record: slo:probe_success:ratio_rate5m
+        expr: avg without (instance) (avg_over_time(probe_success{service="logistics"}[5m]))
+      - record: slo:probe_success:ratio_rate1h
+        expr: avg without (instance) (avg_over_time(probe_success{service="logistics"}[1h]))
+      # "Month" of SLO1: the last 30 days. A pre-production lives for a work session, so
+      # this is the availability since the environment was created.
+      - record: slo:probe_success:ratio_rate30d
+        expr: avg without (instance) (avg_over_time(probe_success{service="logistics"}[30d]))
+      # Error budget: the 0.1 % of unavailability that 99.9 % allows (43 min 12 s in 30
+      # days). 1 = untouched, 0 = spent, negative = objective missed.
+      - record: slo:error_budget:remaining_ratio
+        expr: |
+          1 - (1 - slo:probe_success:ratio_rate30d) / on() group_left() (1 - slo:availability:objective)
+      - record: slo:error_budget:remaining_seconds
+        expr: |
+          slo:error_budget:remaining_ratio * on() group_left() (1 - slo:availability:objective) * 30 * 86400
+      # Speed at which the budget is spent over the last hour: 1 spends exactly the
+      # budget in 30 days, 14.4 spends 2 % of it in one hour.
+      - record: slo:error_budget:burn_rate1h
+        expr: |
+          (1 - slo:probe_success:ratio_rate1h) / on() group_left() (1 - slo:availability:objective)
+
+  - name: slo-api
+    interval: 30s
+    rules:
+      - record: slo:api_requests:rate5m
+        expr: sum(rate(http_request_duration_seconds_count{job="api"}[5m]))
+      - record: slo:api_requests_by_route:rate5m
+        expr: sum by (route, status_code) (rate(http_request_duration_seconds_count{job="api"}[5m]))
+      - record: slo:api_requests_errors:ratio_rate5m
+        expr: |
+          sum(rate(http_request_duration_seconds_count{job="api", status_code=~"5.."}[5m]))
+          / sum(rate(http_request_duration_seconds_count{job="api"}[5m]))
+      - record: slo:api_requests_errors:ratio_rate30d
+        expr: |
+          sum(rate(http_request_duration_seconds_count{job="api", status_code=~"5.."}[30d]))
+          / sum(rate(http_request_duration_seconds_count{job="api"}[30d]))
+      - record: slo:api_request_duration_seconds:p50_5m
+        expr: histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job="api"}[5m])))
+      - record: slo:api_request_duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="api"}[5m])))
+      - record: slo:api_request_duration_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job="api"}[5m])))
+      # Share of the requests answered within the 500 ms of SLO2 (the histogram has a
+      # bucket at exactly 0.5 s, see app/api/src/metrics.js).
+      - record: slo:api_requests_fast:ratio_rate5m
+        expr: |
+          sum(rate(http_request_duration_seconds_bucket{job="api", le="0.5"}[5m]))
+          / sum(rate(http_request_duration_seconds_count{job="api"}[5m]))
+      - record: slo:api_requests_fast:ratio_rate30d
+        expr: |
+          sum(rate(http_request_duration_seconds_bucket{job="api", le="0.5"}[30d]))
+          / sum(rate(http_request_duration_seconds_count{job="api"}[30d]))

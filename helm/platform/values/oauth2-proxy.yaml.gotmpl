@@ -1,0 +1,82 @@
+{{- /*
+Releases oauth2-proxy-prometheus and oauth2-proxy-alertmanager (phase 7, SEC2): neither
+Prometheus nor Alertmanager has a sign-in of its own. oauth2-proxy stands in front of the
+interface: the Ingress sends every request to it, it sends the browser to the Cognito
+sign-in page (password and TOTP code), checks the groups of the ID token, then passes
+the request to the service. The session is an encrypted cookie: no storage, any replica
+answers. Cognito user pool and clients: terraform/bootstrap/cognito.tf; client and cookie
+secrets: vault of the environment (make vault-init).
+*/ -}}
+{{- $target := .Release.Name | trimPrefix "oauth2-proxy-" }}
+{{- $host := index .Values.monitoringHosts $target }}
+{{- $oidc := .Values.secrets.oidc }}
+{{- $client := index $oidc.clients $target }}
+{{- /* Alertmanager can silence alerts: admins only. */ -}}
+{{- $groups := dict "prometheus" "admins,viewers" "alertmanager" "admins" }}
+fullnameOverride: {{ .Release.Name }}
+replicaCount: 2
+
+config:
+  clientID: {{ $client.id | toJson }}
+  clientSecret: {{ $client.secret | toJson }}
+  cookieSecret: {{ $client.cookieSecret | toJson }}
+  cookieName: _oauth2_{{ $target }}
+  emailDomains: ["*"]
+  # Service created by kube-prometheus-stack (fullnameOverride: monitoring).
+  upstreams:
+    - http://monitoring-{{ $target }}.monitoring.svc:{{ if eq $target "prometheus" }}9090{{ else }}9093{{ end }}/
+
+extraArgs:
+  provider: oidc
+  provider-display-name: Amazon Cognito
+  oidc-issuer-url: {{ $oidc.issuer | toJson }}
+  scope: openid email profile
+  code-challenge-method: S256
+  redirect-url: https://{{ $host }}/oauth2/callback
+  # Groups of the user pool, claim of the Cognito ID token.
+  oidc-groups-claim: "cognito:groups"
+  allowed-group: {{ index $groups $target }}
+  # Straight to the Cognito page, no intermediate "Sign in with" button.
+  skip-provider-button: "true"
+  # Behind the ingress controller: client address and scheme from X-Forwarded-*.
+  reverse-proxy: "true"
+  cookie-secure: "true"
+  cookie-samesite: lax
+  # Same lifetime as the Cognito refresh token; the ID token (1 hour) is refreshed.
+  cookie-expire: 12h
+  cookie-refresh: 55m
+  silence-ping-logging: "true"
+
+ingress:
+  enabled: true
+  className: nginx
+  path: /
+  pathType: Prefix
+  hosts: [{{ $host | toJson }}]
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Values.certificateIssuer }}
+    acme.cert-manager.io/http01-edit-in-place: "true"
+    # The session cookie holds the Cognito tokens (several kB): room for its headers.
+    nginx.org/proxy-buffer-size: 16k
+    nginx.org/proxy-buffers: 8 16k
+  tls:
+    - secretName: {{ $target }}-tls
+      hosts: [{{ $host | toJson }}]
+
+# One replica per zone; the PodDisruptionBudget of the chart keeps one during a drain.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+
+# Sign-ins and refusals counted by Prometheus.
+metrics:
+  serviceMonitor:
+    enabled: true
+
+resources:
+  requests: { cpu: 5m, memory: 24Mi }
+  limits: { memory: 64Mi }

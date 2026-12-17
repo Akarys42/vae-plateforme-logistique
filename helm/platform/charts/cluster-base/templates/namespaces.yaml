@@ -1,0 +1,19 @@
+# Namespaces and Pod Security Standards (SEC4). Kept if the release is
+# uninstalled: deleting a namespace deletes everything in it.
+{{- range .Values.namespaces }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .name }}
+  labels:
+    pod-security.kubernetes.io/enforce: {{ .enforce }}
+    pod-security.kubernetes.io/enforce-version: {{ $.Values.podSecurityVersion }}
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: {{ $.Values.podSecurityVersion }}
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: {{ $.Values.podSecurityVersion }}
+  annotations:
+    vae-ambre-bertucci.eu/description: {{ .description | quote }}
+    helm.sh/resource-policy: keep
+{{- end }}

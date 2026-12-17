@@ -1,0 +1,8 @@
+# Values shared by every environment, available as .Values in the .gotmpl files.
+project: vae-plateforme-logistique
+awsRegion: eu-west-3
+# Pod range of Calico: same as kubernetes_pod_subnet (ansible/group_vars/all/main.yml).
+podCidr: 192.168.0.0/16
+# Same values as ingress_*_node_port in terraform/platform/variables.tf (flow F2).
+ingressHttpNodePort: 30080
+ingressHttpsNodePort: 30443

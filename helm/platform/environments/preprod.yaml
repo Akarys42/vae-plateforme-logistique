@@ -1,0 +1,18 @@
+# Pre-production. Same values as terraform/platform/environments/preprod.tfvars (VPC)
+# and helm/logistics/environments/preprod.yaml (host name).
+environment: preprod
+vpcCidr: 10.10.0.0/16
+# Public host name of the application, probed every 30 seconds (phase 7).
+appHost: preprod.vae-ambre-bertucci.eu
+# Let's Encrypt staging certificates by default (not trusted by browsers): the probe
+# still checks HTTPS and the expiry date, not the issuer.
+probeModule: https_2xx_untrusted
+# Web interfaces of the monitoring (phase 7), under the wildcard record
+# *.preprod.vae-ambre-bertucci.eu of terraform/platform/environments/preprod.tfvars.
+monitoringHosts:
+  grafana: grafana.preprod.vae-ambre-bertucci.eu
+  prometheus: prometheus.preprod.vae-ambre-bertucci.eu
+  alertmanager: alertmanager.preprod.vae-ambre-bertucci.eu
+# Same issuer as the application: staging while the environment is recreated every
+# session (Let's Encrypt rate limits), letsencrypt-production for the browser proof.
+certificateIssuer: letsencrypt-staging

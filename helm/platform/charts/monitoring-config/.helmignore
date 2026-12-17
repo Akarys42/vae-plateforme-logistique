@@ -1,0 +1,2 @@
+# Unit tests of the rules: run by promtool (make lint-monitoring), not deployed.
+files/rules/tests.yaml

@@ -1,0 +1,17 @@
+# The five dashboards of the design document and the business statistics
+# dashboard, versioned as JSON in files/dashboards/ and loaded by the Grafana sidecar
+# (label grafana_dashboard) into the folder of the annotation grafana_folder.
+{{- range $path, $_ := .Files.Glob "files/dashboards/*.json" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-{{ base $path | trimSuffix ".json" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: {{ $.Values.dashboardsFolder | quote }}
+data:
+  {{ base $path }}: {{ $.Files.Get $path | fromJson | toJson | quote }}
+{{- end }}

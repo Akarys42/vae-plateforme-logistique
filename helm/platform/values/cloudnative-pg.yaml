@@ -1,0 +1,6 @@
+# CloudNativePG operator. The PostgreSQL cluster itself is created by the
+# application chart (helm/logistics).
+replicaCount: 1
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 256Mi }

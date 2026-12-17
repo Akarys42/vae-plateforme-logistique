@@ -1,0 +1,181 @@
+# Cluster platform (phases 3 and 7): every Kubernetes resource of the cluster except the
+# application, installed by Helm through helmfile. Ansible creates the servers and the
+# cluster (nodes, Calico); this file then equips it; the application chart
+# (helm/logistics) comes last, deployed by the app pipeline.
+#
+#   make platform-diff ENV=preprod   what would change (helmfile diff), changes nothing
+#   make platform ENV=preprod        install or upgrade what changed (helmfile apply)
+#
+# Order: each release waits for the releases it "needs" to be ready (--wait). The CRDs
+# come with their chart (cert-manager, kube-prometheus-stack), so the resources that use
+# them (ClusterIssuers, Certificates of barman-cloud, rules, dashboards) are in releases
+# installed after it. On a new cluster, helmfile computes every diff before installing
+# anything: --skip-diff-validation-on-install (Makefile, pipeline) skips the check of the
+# kinds for the releases not installed yet; Helm still checks them at installation.
+#
+#   cluster-base ─┬─ aws-ebs-csi-driver, nginx-ingress, sealed-secrets, metrics-server
+#                 ├─ cert-manager ─┬─ cluster-issuers
+#                 │                └─ barman-cloud (with cloudnative-pg)
+#                 ├─ cloudnative-pg
+#                 └─ kube-prometheus-stack, blackbox-exporter ── monitoring-config
+#                    kube-prometheus-stack ── oauth2-proxy-prometheus, oauth2-proxy-alertmanager
+
+environments:
+  preprod:
+    values:
+      - environments/common.yaml
+      - environments/preprod.yaml
+      - environments/vault.yaml.gotmpl
+  prod:
+    values:
+      - environments/common.yaml
+      - environments/prod.yaml
+      - environments/vault.yaml.gotmpl
+  # Rendering without a cluster nor the vault (make platform-lint, pull requests):
+  # preprod values and fake secrets.
+  ci:
+    values:
+      - environments/common.yaml
+      - environments/preprod.yaml
+      - environments/ci-secrets.yaml
+---
+repositories:
+  - name: aws-ebs-csi-driver
+    url: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+  - name: jetstack
+    url: https://charts.jetstack.io
+  - name: nginx
+    url: ghcr.io/nginx/charts
+    oci: true
+  - name: sealed-secrets
+    url: https://bitnami.github.io/sealed-secrets
+  - name: metrics-server
+    url: https://kubernetes-sigs.github.io/metrics-server
+  - name: cnpg
+    url: https://cloudnative-pg.github.io/charts
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
+  - name: oauth2-proxy
+    url: https://oauth2-proxy.github.io/manifests
+
+helmDefaults:
+  # Each release is ready before the next one starts (and before helmfile ends).
+  wait: true
+  waitForJobs: true
+  timeout: 600
+  # The namespaces belong to cluster-base (Pod Security labels): never created here.
+  createNamespace: false
+
+# Values of every release: values/<release>.yaml, with the environment values
+# (environments/) available as .Values in the .gotmpl files.
+releases:
+  # Namespaces with their Pod Security level, RBAC, NetworkPolicies, Sealed Secrets key.
+  - name: cluster-base
+    namespace: kube-system
+    chart: ./charts/cluster-base
+    values:
+      - values/cluster-base.yaml.gotmpl
+
+  # --- Components ------------------------------------------------------------
+  - name: aws-ebs-csi-driver
+    namespace: kube-system # the node plugin needs privileged pods
+    chart: aws-ebs-csi-driver/aws-ebs-csi-driver
+    version: 2.70.0 # driver 1.70.0
+    needs: [kube-system/cluster-base]
+    values:
+      - values/aws-ebs-csi-driver.yaml.gotmpl
+
+  - name: cert-manager
+    namespace: cert-manager
+    chart: jetstack/cert-manager
+    version: v1.21.3
+    needs: [kube-system/cluster-base]
+    values:
+      - values/cert-manager.yaml
+
+  - name: cluster-issuers
+    namespace: cert-manager
+    chart: ./charts/cluster-issuers
+    needs: [cert-manager/cert-manager]
+
+  - name: nginx-ingress
+    namespace: ingress
+    chart: nginx/nginx-ingress
+    version: 2.9.2 # F5 NGINX Ingress Controller 5.8.2
+    needs: [kube-system/cluster-base]
+    values:
+      - values/nginx-ingress.yaml.gotmpl
+
+  # The key Secret (cluster-base) exists before the controller starts: it uses that key
+  # instead of generating one.
+  - name: sealed-secrets
+    namespace: sealed-secrets
+    chart: sealed-secrets/sealed-secrets
+    version: 2.22.0 # controller 0.41.2
+    needs: [kube-system/cluster-base]
+    values:
+      - values/sealed-secrets.yaml
+
+  - name: metrics-server
+    namespace: kube-system
+    chart: metrics-server/metrics-server
+    version: 3.14.0 # metrics-server 0.9.0
+    needs: [kube-system/cluster-base]
+    values:
+      - values/metrics-server.yaml
+
+  - name: cloudnative-pg
+    namespace: cnpg-system
+    chart: cnpg/cloudnative-pg
+    version: 0.30.0 # operator 1.31.0
+    needs: [kube-system/cluster-base]
+    values:
+      - values/cloudnative-pg.yaml
+
+  # Phase 5: WAL archiving and backups to S3. TLS with the operator by cert-manager.
+  - name: barman-cloud
+    namespace: cnpg-system
+    chart: cnpg/plugin-barman-cloud
+    version: 0.9.0 # plugin 0.16.0
+    needs: [cnpg-system/cloudnative-pg, cert-manager/cert-manager]
+    values:
+      - values/barman-cloud.yaml
+
+  # --- Monitoring (phase 7) -------------------------------------------------------------
+  - name: kube-prometheus-stack
+    namespace: monitoring
+    chart: prometheus-community/kube-prometheus-stack
+    version: 82.16.0 # Prometheus Operator 0.89.0, Alertmanager 0.31.1
+    needs: [kube-system/cluster-base]
+    values:
+      - values/kube-prometheus-stack.yaml.gotmpl
+      - values/alertmanager.yaml.gotmpl
+
+  - name: blackbox-exporter
+    namespace: monitoring
+    chart: prometheus-community/prometheus-blackbox-exporter
+    version: 12.1.1 # blackbox_exporter 0.30.0
+    needs: [kube-system/cluster-base]
+    values:
+      - values/blackbox-exporter.yaml
+
+  # Sign-in through Amazon Cognito (terraform/bootstrap/cognito.tf) in front of the two
+  # interfaces that have none: one oauth2-proxy per interface, its Ingress and certificate.
+  # Grafana signs in to Cognito by itself (values/kube-prometheus-stack.yaml.gotmpl).
+{{- range list "prometheus" "alertmanager" }}
+  - name: oauth2-proxy-{{ . }}
+    namespace: monitoring
+    chart: oauth2-proxy/oauth2-proxy
+    version: 10.7.4 # oauth2-proxy 7.15.6
+    needs: [monitoring/kube-prometheus-stack]
+    values:
+      - values/oauth2-proxy.yaml.gotmpl
+{{- end }}
+
+  # Scrape targets, external probe, service level rules, alerts and dashboards.
+  - name: monitoring-config
+    namespace: monitoring
+    chart: ./charts/monitoring-config
+    needs: [monitoring/kube-prometheus-stack, monitoring/blackbox-exporter]
+    values:
+      - values/monitoring-config.yaml.gotmpl

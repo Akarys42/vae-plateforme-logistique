@@ -1,0 +1,48 @@
+# Alertmanager configuration (BF9), stored by kube-prometheus-stack in a Secret:
+# the alerts labelled notify=email go out by e-mail through Amazon SES (flow F8, SMTP with
+# STARTTLS on port 587); every other alert (rules of the chart) stays visible in
+# Alertmanager and Grafana without sending anything. The SMTP settings and the recipient
+# come from the vault: never in the repository nor in the pipeline logs.
+alertmanager:
+  config:
+    global:
+      resolve_timeout: 5m
+      smtp_smarthost: {{ .Values.secrets.smtp.smarthost | toJson }}
+      smtp_from: {{ .Values.secrets.smtp.from | toJson }}
+      smtp_hello: {{ .Values.secrets.smtp.from | splitList "@" | last | toJson }}
+      smtp_auth_username: {{ .Values.secrets.smtp.username | toJson }}
+      smtp_auth_password: {{ .Values.secrets.smtp.password | toJson }}
+      # STARTTLS required: the password never travels in clear (SEC3).
+      smtp_require_tls: true
+
+    route:
+      receiver: none
+      group_by: [alertname, environment]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        # Critical alerts: sent 10 seconds after they fire, so that an incident is notified
+        # within the 2 minutes of SLO3, and repeated every hour while it lasts.
+        - receiver: email
+          matchers: ['notify="email"', 'severity="critical"']
+          group_wait: 10s
+          repeat_interval: 1h
+        - receiver: email
+          matchers: ['notify="email"']
+
+    inhibit_rules:
+      # A critical alert silences the warnings of the same environment and component.
+      - source_matchers: ['severity="critical"']
+        target_matchers: ['severity="warning"']
+        equal: [environment, component]
+
+    receivers:
+      - name: none
+      - name: email
+        email_configs:
+          - to: {{ .Values.secrets.smtp.to | toJson }}
+            send_resolved: true
+            headers:
+              # Alertmanager template, kept as is by helmfile (raw string between backquotes).
+              Subject: {{ `'[{{ .CommonLabels.environment }}] {{ if eq .Status "firing" }}ALERTE{{ else }}RÉSOLU{{ end }} {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'` }}

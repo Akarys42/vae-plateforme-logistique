@@ -1,0 +1,26 @@
+# Phase 7 (C9, C10, BF8, BF9, SLO1 to SLO3). Values given by helmfile:
+# values/monitoring-config.yaml.gotmpl.
+
+# --- External probe ------------------------------------------------------------
+# The blackbox exporter calls the public URL of the application every 30 seconds, through
+# DNS, the public load balancer, the ingress controller, an API replica and the database
+# (route /api/healthz of the API). It runs in the cluster but takes the same path as a
+# user: out through the NAT gateway, back in through the public load balancer.
+probe:
+  host: ""
+  path: /api/healthz
+  interval: 30s
+  # https_2xx checks the certificate; https_2xx_untrusted accepts the Let's Encrypt
+  # staging certificates of the pre-production.
+  module: https_2xx
+  # Service of the blackbox exporter (release blackbox-exporter).
+  prober: blackbox-exporter.monitoring.svc:9115
+
+# Namespace and pod labels of the ingress controller (release nginx-ingress).
+ingressNamespace: ingress
+ingressControllerLabels: { app.kubernetes.io/name: nginx-ingress }
+
+# --- Rules and dashboards ---------------------------------------------------------------------
+# Source files in files/, checked and tested by promtool (make lint-monitoring).
+rules: [slo, alerts]
+dashboardsFolder: VAE

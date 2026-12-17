@@ -1,0 +1,15 @@
+# Production. Same values as terraform/platform/environments/prod.tfvars (VPC) and
+# helm/logistics/environments/prod.yaml (host name).
+environment: prod
+vpcCidr: 10.20.0.0/16
+# Public host name of the application, probed every 30 seconds (phase 7).
+appHost: vae-ambre-bertucci.eu
+# Trusted Let's Encrypt production certificate: the probe checks it.
+probeModule: https_2xx
+# Web interfaces of the monitoring (phase 7): records listed in public_hostnames of
+# terraform/platform/environments/prod.tfvars.
+monitoringHosts:
+  grafana: grafana.vae-ambre-bertucci.eu
+  prometheus: prometheus.vae-ambre-bertucci.eu
+  alertmanager: alertmanager.vae-ambre-bertucci.eu
+certificateIssuer: letsencrypt-production

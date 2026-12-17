@@ -1,0 +1,8 @@
+apiVersion: v2
+name: monitoring-config
+description: >-
+  Scrape targets, external probe, service level rules, alerts and Grafana dashboards of
+  the monitoring stack.
+type: application
+version: 1.0.0
+kubeVersion: ">=1.33.0-0"

@@ -1,0 +1,10 @@
+# Let's Encrypt, HTTP-01 challenge through the ingress controller (port 80 of the public
+# load balancer). Staging issues untrusted certificates without the production rate limits
+# (5 certificates per week for the same names): use it while the environment is recreated
+# every session, and production for the browser proof and the real service.
+ingressClass: nginx
+issuers:
+  - name: letsencrypt-staging
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+  - name: letsencrypt-production
+    server: https://acme-v02.api.letsencrypt.org/directory

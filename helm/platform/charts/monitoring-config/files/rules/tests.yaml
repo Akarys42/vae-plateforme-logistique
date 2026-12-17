@@ -1,0 +1,226 @@
+# Unit tests of the rules (promtool test rules tests.yaml, run by make lint-monitoring):
+# synthetic series in, expected recorded values and alerts out.
+rule_files:
+  - slo.yaml
+  - alerts.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # SLO3: a complete outage starting at 10m is alerted on before 11m30s (the Alertmanager
+  # wait of 10 s and the e-mail come on top, under 2 minutes in all).
+  - name: ApplicationUnreachable fires 1 minute after the outage, not before
+    interval: 30s
+    input_series:
+      - series: probe_success{service="logistics", instance="https://preprod.example/api/healthz"}
+        values: "1x20 0x10"
+    alert_rule_test:
+      - eval_time: 10m40s
+        alertname: ApplicationUnreachable
+        exp_alerts: []
+      - eval_time: 11m15s
+        alertname: ApplicationUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: application
+              notify: email
+              ref: SLO1 SLO3
+              service: logistics
+            exp_annotations:
+              summary: Application injoignable depuis Internet
+              description: >-
+                La sonde externe de l'adresse publique échoue depuis au moins 1 minute : DNS, répartiteur public, Ingress, API ou base de données.
+              runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/application-injoignable.md
+
+  - name: A single failed probe is not an outage
+    interval: 30s
+    input_series:
+      - series: probe_success{service="logistics", instance="https://preprod.example/api/healthz"}
+        values: "1x10 0 1x10"
+    alert_rule_test:
+      - eval_time: 5m30s
+        alertname: ApplicationUnreachable
+        exp_alerts: []
+
+  # SLO1: 99 probes out of 100 succeed. Availability 99 %, 10 times the 0.1 % allowed:
+  # the budget is overspent by 9 times its size.
+  - name: Availability and error budget
+    interval: 30s
+    input_series:
+      - series: probe_success{service="logistics", instance="https://preprod.example/api/healthz"}
+        values: "1x49 0 1x49"
+    promql_expr_test:
+      - expr: slo:probe_success:ratio_rate30d
+        eval_time: 49m30s
+        exp_samples:
+          - labels: slo:probe_success:ratio_rate30d{service="logistics"}
+            value: 0.99
+      - expr: round(slo:error_budget:remaining_ratio, 0.001)
+        eval_time: 49m30s
+        exp_samples:
+          - labels: '{service="logistics"}'
+            value: -9
+
+  # SLO2 and BF8: 3 requests per second, 5 % of 5xx, 1 in 12 over 500 ms: the 95th
+  # percentile falls between 500 ms and 1 s.
+  - name: Latency, error rate and their alerts
+    interval: 1m
+    input_series:
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="200", le="0.25"}
+        values: "0+160x20"
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="200", le="0.5"}
+        values: "0+165x20"
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="200", le="1"}
+        values: "0+171x20"
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="200", le="+Inf"}
+        values: "0+171x20"
+      - series: http_request_duration_seconds_count{job="api", route="/api/parcels", status_code="200"}
+        values: "0+171x20"
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="500", le="0.25"}
+        values: "0+0x20"
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="500", le="0.5"}
+        values: "0+0x20"
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="500", le="1"}
+        values: "0+9x20"
+      - series: http_request_duration_seconds_bucket{job="api", route="/api/parcels", status_code="500", le="+Inf"}
+        values: "0+9x20"
+      - series: http_request_duration_seconds_count{job="api", route="/api/parcels", status_code="500"}
+        values: "0+9x20"
+    promql_expr_test:
+      - expr: slo:api_requests:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: slo:api_requests:rate5m
+            value: 3
+      - expr: round(slo:api_requests_errors:ratio_rate5m, 0.001)
+        eval_time: 10m
+        exp_samples:
+          - labels: "{}"
+            value: 0.05
+      - expr: round(slo:api_requests_fast:ratio_rate5m, 0.001)
+        eval_time: 10m
+        exp_samples:
+          - labels: "{}"
+            value: 0.917
+      - expr: round(slo:api_request_duration_seconds:p95_5m, 0.001)
+        eval_time: 10m
+        exp_samples:
+          - labels: "{}"
+            value: 0.7
+    alert_rule_test:
+      # 5 % of errors since the start: pending for 5 minutes, then firing.
+      - eval_time: 10m
+        alertname: ApiErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: application
+              notify: email
+              ref: BF8
+            exp_annotations:
+              summary: Taux d'erreurs 5xx de l'API trop élevé
+              description: "5% des requêtes de l'API échouent (5xx) depuis 5 minutes (seuil : 2 %)."
+              runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/erreurs-api.md
+      - eval_time: 10m
+        alertname: ApiLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: application
+              notify: email
+              ref: SLO2
+            exp_annotations:
+              summary: Temps de réponse de l'API au-dessus de l'objectif
+              description: "Le 95e centile du temps de réponse de l'API est de 700ms depuis 5 minutes (objectif : moins de 500 ms)."
+
+  - name: NodeDown after 2 minutes
+    interval: 30s
+    input_series:
+      - series: up{job="node-exporter", instance="10.10.1.10:9100", node="ip-10-10-1-10"}
+        values: "1x10 0x10"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NodeDown
+        exp_alerts: []
+      - eval_time: 7m30s
+        alertname: NodeDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: infrastructure
+              notify: email
+              ref: HA2
+              job: node-exporter
+              instance: 10.10.1.10:9100
+              node: ip-10-10-1-10
+            exp_annotations:
+              summary: Serveur indisponible
+              description: Le nœud ip-10-10-1-10 (10.10.1.10:9100) ne répond plus depuis 2 minutes.
+              runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/noeud-indisponible.md
+
+  - name: DatabaseBackupMissing when the last backup is older than 24 hours
+    interval: 10m
+    input_series:
+      # Backup taken at t=0, never again.
+      - series: barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{namespace="app", pod="logistics-db-1"}
+        values: "0x200"
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: DatabaseBackupMissing
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: DatabaseBackupMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: database
+              notify: email
+              ref: HA8 SLO4
+              namespace: app
+            exp_annotations:
+              summary: Aucune sauvegarde réussie de la base depuis 24 heures
+              description: La dernière sauvegarde de base réussie vers S3 date de plus de 24 heures, ou aucune n'est connue.
+              runbook_url: https://github.com/Akarys42/vae-plateforme-logistique/blob/main/docs/fiches/sauvegarde-manquante.md
+
+  - name: Replication lag, disk space and certificate
+    interval: 1m
+    input_series:
+      - series: cnpg_pg_replication_lag{namespace="app", pod="logistics-db-2"}
+        values: "45x10"
+      - series: node_filesystem_avail_bytes{job="node-exporter", fstype="ext4", mountpoint="/", node="ip-10-10-1-10"}
+        values: "15x10"
+      - series: node_filesystem_size_bytes{job="node-exporter", fstype="ext4", mountpoint="/", node="ip-10-10-1-10"}
+        values: "100x10"
+      - series: probe_ssl_earliest_cert_expiry{service="logistics", instance="https://preprod.example/api/healthz"}
+        values: "864000x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DatabaseReplicationLag
+        exp_alerts:
+          - exp_labels: { severity: warning, component: database, notify: email, ref: HA7, namespace: app, pod: logistics-db-2 }
+            exp_annotations:
+              summary: Retard de réplication PostgreSQL
+              description: "La réplique logistics-db-2 a 45s de retard sur l'instance principale (seuil : 30 secondes)."
+      - eval_time: 6m
+        alertname: DiskSpaceHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: infrastructure
+              notify: email
+              ref: VOL3
+              job: node-exporter
+              fstype: ext4
+              mountpoint: /
+              node: ip-10-10-1-10
+            exp_annotations:
+              summary: Espace disque utilisé à plus de 80 %
+              description: "Système de fichiers / du nœud ip-10-10-1-10 : 85% utilisés."
+      - eval_time: 15m
+        alertname: TlsCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, component: application, notify: email, ref: SEC3, service: logistics }
+            exp_annotations:
+              summary: Certificat TLS proche de l'expiration
+              description: "Le certificat de l'application expire dans 9d 23h 45m 0s (seuil : 14 jours). cert-manager aurait dû le renouveler 30 jours avant."

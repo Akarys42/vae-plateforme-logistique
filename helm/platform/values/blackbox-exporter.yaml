@@ -1,0 +1,37 @@
+# Blackbox exporter: runs the external probe of the application
+# (charts/monitoring-config, Probe "application"). Two replicas in different zones.
+fullnameOverride: blackbox-exporter
+replicas: 2
+podDisruptionBudget: { maxUnavailable: 1 }
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: prometheus-blackbox-exporter
+config:
+  modules:
+    # Certificate checked (production).
+    https_2xx:
+      prober: http
+      timeout: 10s
+      http:
+        preferred_ip_protocol: ip4
+        valid_status_codes: [200]
+        fail_if_not_ssl: true
+        follow_redirects: false
+    # Let's Encrypt staging certificate accepted (pre-production).
+    https_2xx_untrusted:
+      prober: http
+      timeout: 10s
+      http:
+        preferred_ip_protocol: ip4
+        valid_status_codes: [200]
+        fail_if_not_ssl: true
+        follow_redirects: false
+        tls_config:
+          insecure_skip_verify: true
+resources:
+  requests: { cpu: 10m, memory: 16Mi }
+  limits: { memory: 64Mi }

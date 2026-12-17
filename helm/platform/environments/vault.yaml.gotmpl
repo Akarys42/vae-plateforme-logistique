@@ -1,0 +1,40 @@
+{{- /*
+Secrets of the environment, read from Ansible Vault: the same encrypted file as the
+servers (ansible/inventories/<env>/group_vars/all/vault.yml, make vault-init), so
+there is one place for the secrets. ansible-vault finds the password through
+ANSIBLE_VAULT_PASSWORD_FILE (set by the Makefile and the platform pipeline). The clear
+values only exist in memory; helm diff hides the content of the Secrets.
+The path is relative to this file (helmfile runs the command from its folder).
+*/ -}}
+{{- $file := printf "../../../ansible/inventories/%s/group_vars/all/vault.yml" .Environment.Name }}
+{{- $vault := exec "ansible-vault" (list "view" $file) | fromYaml }}
+secrets:
+  # Sealed Secrets key pair (phase 3): the same in every recreated cluster.
+  sealedSecretsCrt: {{ required "vault_sealed_secrets_tls_crt missing: make vault-init" $vault.vault_sealed_secrets_tls_crt | toJson }}
+  sealedSecretsKey: {{ required "vault_sealed_secrets_tls_key missing: make vault-init" $vault.vault_sealed_secrets_tls_key | toJson }}
+  # Grafana local "admin" account, break glass (phase 7, make monitoring-access).
+  grafanaAdminPassword: {{ required "vault_grafana_admin_password missing: make vault-init" $vault.vault_grafana_admin_password | toJson }}
+  # Alert e-mails through Amazon SES: copied from terraform/bootstrap by
+  # make vault-init, never typed in.
+  smtp:
+    smarthost: {{ required "SES settings missing: make vault-init" $vault.vault_alertmanager_smtp_smarthost | toJson }}
+    from: {{ $vault.vault_alertmanager_smtp_from | toJson }}
+    to: {{ $vault.vault_alertmanager_smtp_to | toJson }}
+    username: {{ $vault.vault_alertmanager_smtp_username | toJson }}
+    password: {{ $vault.vault_alertmanager_smtp_password | toJson }}
+  # Sign-in to the monitoring interfaces through Amazon Cognito (phase 7): user pool and
+  # clients of terraform/bootstrap/cognito.tf, copied by make vault-init; one random
+  # cookie key per oauth2-proxy.
+  oidc:
+    issuer: {{ required "Cognito settings missing: make vault-init" $vault.vault_monitoring_oidc_issuer | toJson }}
+    signInBase: {{ $vault.vault_monitoring_oidc_sign_in_base | toJson }}
+    clients:
+      grafana:
+        id: {{ $vault.vault_monitoring_oidc_grafana_client_id | toJson }}
+        secret: {{ $vault.vault_monitoring_oidc_grafana_client_secret | toJson }}
+{{- range list "prometheus" "alertmanager" }}
+      {{ . }}:
+        id: {{ index $vault (printf "vault_monitoring_oidc_%s_client_id" .) | toJson }}
+        secret: {{ index $vault (printf "vault_monitoring_oidc_%s_client_secret" .) | toJson }}
+        cookieSecret: {{ required "oauth2-proxy cookie key missing: make vault-init" (index $vault (printf "vault_oauth2_proxy_%s_cookie_secret" .)) | toJson }}
+{{- end }}

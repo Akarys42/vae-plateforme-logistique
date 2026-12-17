@@ -1,0 +1,42 @@
+# Targets that no chart declares. The application chart declares its own
+# (ServiceMonitor of the API, PodMonitor of PostgreSQL); the node exporters, the kubelets,
+# the API servers, CoreDNS and kube-state-metrics come with kube-prometheus-stack.
+---
+# F5 NGINX Ingress Controller: connections and requests (port 9113, flow allowed from
+# this namespace by the NetworkPolicy controller-from-load-balancer).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ingress-controller
+  namespace: {{ .Release.Namespace }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Values.ingressNamespace }}]
+  selector:
+    matchLabels: {{- toYaml .Values.ingressControllerLabels | nindent 6 }}
+  podMetricsEndpoints:
+    - port: prometheus
+      interval: 30s
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+---
+# External probe of the application (SLO1): every 30 seconds, from both
+# blackbox exporter replicas (Service), through the public entry point.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: application
+  namespace: {{ .Release.Namespace }}
+spec:
+  interval: {{ .Values.probe.interval }}
+  scrapeTimeout: 15s
+  module: {{ .Values.probe.module }}
+  prober:
+    url: {{ .Values.probe.prober }}
+  targets:
+    staticConfig:
+      static:
+        - https://{{ required "probe.host is required" .Values.probe.host }}{{ .Values.probe.path }}
+      labels:
+        service: logistics

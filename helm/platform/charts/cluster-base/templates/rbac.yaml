@@ -1,0 +1,89 @@
+# Service accounts and permissions (SEC4).
+{{- range .Values.appServiceAccounts }}
+---
+# Component "{{ . }}" of the application: no permission on the Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ . }}
+  namespace: {{ $.Values.appNamespace }}
+  labels:
+    app.kubernetes.io/part-of: logistics
+automountServiceAccountToken: false
+{{- end }}
+---
+# App pipeline (phase 6): Helm deployment in the app namespace only.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.appDeployer }}
+  namespace: {{ .Values.appNamespace }}
+  labels:
+    app.kubernetes.io/part-of: pipelines
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.appDeployer }}
+  namespace: {{ .Values.appNamespace }}
+rules:
+  # Objects of the application chart. Secrets: Helm stores its release history there.
+  - apiGroups: [""]
+    resources: [configmaps, secrets, services, persistentvolumeclaims]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [bitnami.com]
+    resources: [sealedsecrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, scheduledbackups, backups]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Object store of the Barman Cloud plugin (phase 5).
+  - apiGroups: [barmancloud.cnpg.io]
+    resources: [objectstores]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [monitoring.coreos.com]
+    resources: [servicemonitors, podmonitors, prometheusrules]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Read only: rollout status, logs and events for the pipeline report.
+  - apiGroups: [""]
+    resources: [pods, pods/log, events, serviceaccounts, endpoints]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.appDeployer }}
+  namespace: {{ .Values.appNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.appDeployer }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.appDeployer }}
+    namespace: {{ .Values.appNamespace }}

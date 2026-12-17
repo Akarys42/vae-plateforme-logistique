@@ -1,0 +1,9 @@
+# Barman Cloud plugin (phase 5). The native barmanObjectStore support of the operator is
+# deprecated and removed in CloudNativePG 1.32: the plugin is the supported path. Its
+# sidecar runs in each PostgreSQL pod and sends the WAL and base backups to S3 with the IAM
+# role of the node (no access key). The chart already complies with the "restricted" Pod
+# Security Standard of cnpg-system.
+replicaCount: 1
+resources:
+  requests: { cpu: 10m, memory: 32Mi }
+  limits: { memory: 128Mi }

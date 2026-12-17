@@ -1,0 +1,33 @@
+# F5 NGINX Ingress Controller: one pod per worker (DaemonSet) behind fixed
+# NodePorts, the targets of the public load balancer (flow F2). externalTrafficPolicy
+# Local: the client address reaches the access logs (SEC6) and a worker without a ready
+# controller fails the load balancer health check.
+controller:
+  kind: daemonset
+  nodeSelector:
+    node-role.kubernetes.io/worker: ""
+  ingressClass:
+    name: nginx
+    create: true
+    setAsDefaultIngress: true
+  enableCustomResources: false
+  enableSnippets: false
+  readOnlyRootFilesystem: true
+  service:
+    type: NodePort
+    externalTrafficPolicy: Local
+    httpPort:
+      nodePort: {{ .Values.ingressHttpNodePort }}
+    httpsPort:
+      nodePort: {{ .Values.ingressHttpsNodePort }}
+  config:
+    entries:
+      server-tokens: "False"
+      ssl-protocols: TLSv1.2 TLSv1.3
+      hsts: "True"
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits: { memory: 256Mi }
+prometheus:
+  create: true
+  port: 9113

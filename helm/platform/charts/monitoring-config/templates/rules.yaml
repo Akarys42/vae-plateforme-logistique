@@ -1,0 +1,13 @@
+# Service level rules and alerts. Their source is in files/rules/,
+# where promtool checks and tests them (make lint-monitoring). Copied as they are: the
+# {{ "{{ $value }}" }} of the alert texts are Prometheus templates, not Helm ones.
+{{- range .Values.rules }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vae-{{ . }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  {{- $.Files.Get (printf "files/rules/%s.yaml" .) | nindent 2 }}
+{{- end }}

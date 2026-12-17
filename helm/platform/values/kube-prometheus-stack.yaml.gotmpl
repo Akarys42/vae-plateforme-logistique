@@ -1,0 +1,196 @@
+# kube-prometheus-stack (phase 7, C9, HA1): two replicas of Prometheus and Grafana, three
+# of Alertmanager, in different zones. Sizes reduced for the t3.small workers (own funds):
+# requests are what the scheduler reserves, limits stop a runaway pod before it takes a
+# node down. Alertmanager configuration: alertmanager.yaml.gotmpl.
+{{- /*
+Web interfaces published through the ingress controller (flow F2), each with its own
+Let's Encrypt certificate (HTTP-01, edited in place as the F5 controller requires).
+Host names and issuer: environments/<env>.yaml. Grafana has its Ingress here and signs in
+to Amazon Cognito by itself; Prometheus and Alertmanager are published by their
+oauth2-proxy (values/oauth2-proxy.yaml.gotmpl), only their public address is set here.
+*/ -}}
+{{- $oidc := .Values.secrets.oidc }}
+{{- $hosts := .Values.monitoringHosts }}
+{{- $ingressAnnotations := dict
+      "cert-manager.io/cluster-issuer" .Values.certificateIssuer
+      "acme.cert-manager.io/http01-edit-in-place" "true" }}
+fullnameOverride: monitoring
+cleanPrometheusOperatorObjectNames: true
+
+# The scheduler, controller manager, etcd and kube-proxy of kubeadm only serve their
+# metrics on 127.0.0.1: their scraping and rules are disabled rather than opened to the
+# network (work log). The API server, the kubelets, kube-state-metrics, CoreDNS and the
+# node exporters cover the Kubernetes metrics.
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeEtcd: { enabled: false }
+kubeProxy: { enabled: false }
+windowsMonitoring: { enabled: false }
+defaultRules:
+  create: true
+  rules:
+    etcd: false
+    kubeControllerManager: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeProxy: false
+    windows: false
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 192Mi }
+  # The admission webhook refuses an invalid PrometheusRule at once. The API servers reach
+  # it on port 10250 (NetworkPolicy operator-webhook-from-api-server, chart cluster-base).
+  # IgnoreOnInstallOnly: "Ignore" at the first installation, when the chart creates its own
+  # rules before the operator (which serves the webhook) is running; "Fail" afterwards.
+  admissionWebhooks:
+    enabled: true
+    failurePolicy: IgnoreOnInstallOnly
+
+prometheus:
+  podDisruptionBudget: { enabled: true, minAvailable: 1 }
+  prometheusSpec:
+    replicas: 2
+    podAntiAffinity: hard
+    podAntiAffinityTopologyKey: topology.kubernetes.io/zone
+    # Address of the links in the Prometheus pages and in the alerts it sends.
+    externalUrl: https://{{ $hosts.prometheus }}
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    # Attached to every alert: the e-mail says which environment is concerned.
+    externalLabels:
+      environment: {{ .Values.environment }}
+    # Every ServiceMonitor, PodMonitor, Probe and PrometheusRule of the cluster, not only
+    # those of this release (monitoring-config and the application chart bring theirs).
+    ruleSelectorNilUsesHelmValues: false
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+    # The environment lives for a work session: two days and 2 GB are plenty. emptyDir
+    # rather than an EBS volume: no cost, no daily snapshot, and a replica is not stuck in
+    # a lost zone with its volume; the other replica keeps the history.
+    retention: 2d
+    retentionSize: 2GB
+    storageSpec:
+      emptyDir:
+        sizeLimit: 3Gi
+    # A few thousand series here: about 250 MB in use. If the workers (t3.small) run short
+    # of memory, worker_instance_type = "t3.medium" (terraform/platform).
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { memory: 768Mi }
+
+alertmanager:
+  podDisruptionBudget: { enabled: true, minAvailable: 2 }
+  alertmanagerSpec:
+    # Public address of Alertmanager: the "View in Alertmanager" link and the silence
+    # links of the alert e-mails point to it (default: the address of the pod, useless
+    # outside the cluster).
+    externalUrl: https://{{ $hosts.alertmanager }}
+    replicas: 3
+    podAntiAffinity: hard
+    podAntiAffinityTopologyKey: topology.kubernetes.io/zone
+    retention: 120h
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 128Mi }
+
+grafana:
+  fullnameOverride: grafana
+  replicas: 2
+  # No database shared between the replicas: data sources and dashboards are provisioned
+  # from the cluster (code), nothing is kept in Grafana itself.
+  persistence: { enabled: false }
+  podDisruptionBudget: { minAvailable: 1 }
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: grafana
+  # Password from the vault (make monitoring-access shows it); stored by the chart in the Secret
+  # "grafana".
+  # Local account kept as a way in when Cognito cannot be reached (break glass).
+  adminUser: admin
+  adminPassword: {{ .Values.secrets.grafanaAdminPassword | toJson }}
+  # Cognito client secret, stored by the chart in a Secret and read as an environment
+  # variable by Grafana (GF_<section>_<key> overrides grafana.ini).
+  envRenderSecret:
+    GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: {{ $oidc.clients.grafana.secret | toJson }}
+  defaultDashboardsTimezone: browser
+  ingress:
+    enabled: true
+    ingressClassName: nginx
+    # Grafana keeps its sessions in the local SQLite database of each replica (no shared
+    # database): a session opened on one replica is unknown to the other ("user token not
+    # found", endless redirect to /login). Same replica for a given client address; the
+    # address is kept by externalTrafficPolicy Local (values/nginx-ingress.yaml.gotmpl), and
+    # the free F5 NGINX controller has no affinity cookie. merge changes its first argument:
+    # the Grafana-only dict comes first.
+    annotations: {{ merge (dict "nginx.org/lb-method" "hash $remote_addr consistent") $ingressAnnotations | toJson }}
+    hosts: [{{ $hosts.grafana | toJson }}]
+    path: /
+    pathType: Prefix
+    tls:
+      - secretName: grafana-tls
+        hosts: [{{ $hosts.grafana | toJson }}]
+  grafana.ini:
+    analytics: { reporting_enabled: false, check_for_updates: false, check_for_plugin_updates: false }
+    users: { allow_sign_up: false }
+    auth.anonymous: { enabled: false }
+    # Sign-in with Amazon Cognito (password and TOTP code), button on the login page. The
+    # Cognito groups give the role: admins => Admin, viewers => Viewer, anything else is
+    # refused (role_attribute_strict).
+    auth.generic_oauth:
+      enabled: true
+      name: Amazon Cognito
+      client_id: {{ $oidc.clients.grafana.id | toJson }}
+      scopes: openid email profile
+      use_pkce: true
+      auth_url: {{ printf "%s/oauth2/authorize" $oidc.signInBase | toJson }}
+      token_url: {{ printf "%s/oauth2/token" $oidc.signInBase | toJson }}
+      api_url: {{ printf "%s/oauth2/userInfo" $oidc.signInBase | toJson }}
+      email_attribute_path: email
+      login_attribute_path: email
+      role_attribute_path: "contains(\"cognito:groups\"[*], 'admins') && 'Admin' || contains(\"cognito:groups\"[*], 'viewers') && 'Viewer'"
+      role_attribute_strict: true
+      allow_assign_grafana_admin: false
+      allow_sign_up: true
+    # Public address: links of the e-mails and redirections after login.
+    server: { root_url: "https://{{ $hosts.grafana }}" }
+    # HTTPS only since the Ingress: the session cookie is never sent in clear.
+    security: { disable_gravatar: true, cookie_secure: true }
+  sidecar:
+    dashboards:
+      # Annotation grafana_folder of the ConfigMaps: the five dashboards of the design go
+      # to their own folder, the dashboards of the chart stay in "General".
+      folderAnnotation: grafana_folder
+      provider: { foldersFromFilesStructure: true }
+    resources:
+      requests: { cpu: 10m, memory: 48Mi }
+      limits: { memory: 128Mi }
+  testFramework: { enabled: false }
+  resources:
+    requests: { cpu: 20m, memory: 96Mi }
+    limits: { memory: 256Mi }
+
+kube-state-metrics:
+  fullnameOverride: kube-state-metrics
+  resources:
+    requests: { cpu: 10m, memory: 48Mi }
+    limits: { memory: 128Mi }
+
+prometheus-node-exporter:
+  fullnameOverride: node-exporter
+  # Node name next to its address: the alert of a lost node names it.
+  prometheus:
+    monitor:
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+  resources:
+    requests: { cpu: 10m, memory: 24Mi }
+    limits: { memory: 64Mi }

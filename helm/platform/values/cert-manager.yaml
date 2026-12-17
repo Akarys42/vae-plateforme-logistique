@@ -1,0 +1,19 @@
+# cert-manager (SEC3). Its CRDs are part of the release (and kept if it is
+# uninstalled, with the certificates they hold). Issuers: release cluster-issuers.
+crds:
+  enabled: true
+  keep: true
+replicaCount: 1
+resources:
+  requests: { cpu: 10m, memory: 48Mi }
+  limits: { memory: 192Mi }
+webhook:
+  replicaCount: 1
+  resources:
+    requests: { cpu: 10m, memory: 24Mi }
+    limits: { memory: 96Mi }
+cainjector:
+  replicaCount: 1
+  resources:
+    requests: { cpu: 10m, memory: 48Mi }
+    limits: { memory: 192Mi }

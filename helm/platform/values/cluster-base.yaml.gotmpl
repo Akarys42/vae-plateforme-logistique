@@ -1,0 +1,7 @@
+# Release cluster-base (charts/cluster-base): address ranges of the environment and the
+# Sealed Secrets key from the vault.
+vpcCidr: {{ .Values.vpcCidr }}
+podCidr: {{ .Values.podCidr }}
+sealedSecrets:
+  tlsCrt: {{ .Values.secrets.sealedSecretsCrt | toJson }}
+  tlsKey: {{ .Values.secrets.sealedSecretsKey | toJson }}
