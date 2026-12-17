@@ -1,0 +1,32 @@
+# Checkov configuration of the platform stack (security analysis, phase 6).
+# Each skipped check is a deliberate, documented choice (cost of a self-funded
+# project, ephemeral environments, or a false positive).
+framework:
+  - terraform
+compact: true
+quiet: true
+skip-check:
+  # Ephemeral environments, destroyed after each session: deletion protection would
+  # block "make down".
+  - CKV_AWS_150 # load balancer deletion protection
+  # Cost: paid features replaced by free equivalents. Instance and load balancer
+  # metrics come from Prometheus (phase 7), access logs from NGINX Ingress (SEC6),
+  # AWS calls are recorded by CloudTrail (foundation).
+  - CKV_AWS_126 # EC2 detailed monitoring
+  - CKV_AWS_91 # load balancer access logs
+  - CKV2_AWS_11 # VPC flow logs
+  - CKV_AWS_18 # S3 access logs on the backup bucket
+  - CKV2_AWS_62 # S3 event notifications
+  - CKV_AWS_144 # S3 cross-region replication
+  - CKV_AWS_145 # KMS encryption: SSE-S3 instead, a customer managed key costs 1 USD/month
+  # By design: the bastion is the only instance with a public address (SEC1, SEC2)
+  # and has no IAM role, as it needs no AWS permission.
+  - CKV_AWS_88 # EC2 public IP (bastion only)
+  - CKV2_AWS_41 # IAM role on EC2 (bastion only)
+  # TCP pass-through Network Load Balancer: TLS ends in NGINX Ingress, which redirects
+  # HTTP to HTTPS (phase 3).
+  - CKV2_AWS_20
+  # False positives: the NAT gateway Elastic IPs and the security groups are attached
+  # in other modules, which Checkov does not follow.
+  - CKV2_AWS_19
+  - CKV2_AWS_5

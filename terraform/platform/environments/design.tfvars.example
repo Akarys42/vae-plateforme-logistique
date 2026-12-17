@@ -1,0 +1,6 @@
+# Design document sizing, to show that the code deploys it unchanged:
+#   make up ENV=prod EXTRA_VARS="-var-file=environments/design.tfvars.example"
+# Not used by default (cost).
+nat_gateway_per_az          = true
+control_plane_instance_type = "t3.medium"
+worker_instance_type        = "t3.large"
