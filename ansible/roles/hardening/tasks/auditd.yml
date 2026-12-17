@@ -1,0 +1,28 @@
+---
+# Watched directories must exist when the rules are loaded, before containerd and
+# kubeadm are installed.
+- name: Create the watched Kubernetes directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/etc/containerd, /etc/kubernetes]
+  when: "'k8s_nodes' in group_names"
+
+- name: Install the audit rules
+  ansible.builtin.template:
+    src: audit.rules.j2
+    dest: /etc/audit/rules.d/90-vae.rules
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Load the audit rules
+
+- name: Enable auditd
+  ansible.builtin.systemd_service:
+    name: auditd
+    enabled: true
+    state: started
+  when: not hardening_in_container | bool

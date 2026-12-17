@@ -1,0 +1,47 @@
+---
+# Values shared by every environment. Environment-specific values (env_name, vpc_cidr,
+# SSH access, secrets) live in inventories/<env>/group_vars/all/.
+
+project: vae-plateforme-logistique
+domain: vae-ambre-bertucci.eu
+aws_region: eu-west-3
+
+# --- Users (role common) ----------------------------------------------------------------
+# "ubuntu" is the automation account created by the AMI; each administrator also gets
+# a personal account, so that auditd and sudo logs name the person (SEC6).
+ssh_public_key_file: >-
+  {{ lookup('ansible.builtin.env', 'SSH_PUBLIC_KEY_FILE',
+            default=lookup('ansible.builtin.env', 'HOME') ~ '/.ssh/vae-plateforme.pub') }}
+admin_users:
+  - name: ambre
+    public_key: "{{ lookup('ansible.builtin.file', ssh_public_key_file) }}"
+
+common_admin_users: "{{ admin_users }}"
+
+# Key of the GitHub Actions pipelines (phase 6), added to the automation account next
+# to the key pair of the instances. cloud-init installs it on new servers; this keeps
+# it on servers created before. Skipped when the file does not exist.
+pipeline_ssh_public_key_file: >-
+  {{ lookup('ansible.builtin.env', 'PIPELINE_SSH_PUBLIC_KEY_FILE',
+            default=lookup('ansible.builtin.env', 'HOME') ~ '/.ssh/vae-pipeline.pub') }}
+common_automation_keys: >-
+  {{ [lookup('ansible.builtin.file', pipeline_ssh_public_key_file)]
+     if pipeline_ssh_public_key_file is file else [] }}
+hardening_ssh_allow_users: "{{ [ansible_user | default('ubuntu')] + admin_users | map(attribute='name') }}"
+
+# --- Kubernetes (roles kubernetes and cni) ------------------------------------------------
+kubernetes_version: "1.37.4"
+# Name of the internal API load balancer (Route 53 record created by Terraform).
+kubernetes_api_host: "api.{{ env_name }}.{{ domain }}"
+# Pod and service ranges: must not overlap the VPC (10.10.0.0/16, 10.20.0.0/16). The pod
+# range is also in helm/platform/environments/common.yaml (podCidr, NetworkPolicies).
+kubernetes_pod_subnet: 192.168.0.0/16
+kubernetes_service_subnet: 10.96.0.0/12
+kubernetes_cluster_name: "vae-{{ env_name }}"
+kubernetes_region: "{{ aws_region }}"
+
+# Secrets from inventories/<env>/group_vars/all/vault.yml (Ansible Vault).
+kubernetes_certificate_key: "{{ vault_kubernetes_certificate_key }}"
+kubernetes_secrets_encryption_key: "{{ vault_kubernetes_secrets_encryption_key }}"
+
+cni_pod_subnet: "{{ kubernetes_pod_subnet }}"

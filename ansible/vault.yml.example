@@ -1,0 +1,57 @@
+---
+# Template of inventories/<env>/group_vars/all/vault.yml, the secrets of an environment
+# encrypted with Ansible Vault (SEC5), the same for every environment. Read by the
+# playbooks and by helmfile (helm/platform, through ansible-vault view): the one place of
+# the secrets. Do not fill this file: "make vault-init ENV=<env>" generates random values
+# and writes the encrypted vault.yml of that environment.
+#   make vault-edit ENV=<env>   view or change the secrets
+
+# kubeadm certificate key: encrypts the control plane certificates shared through the
+# cluster while the other control plane nodes join (64 hexadecimal characters).
+vault_kubernetes_certificate_key: "<openssl rand -hex 32>"
+
+# Key encrypting the Kubernetes Secrets stored in etcd (secretbox, 32 bytes in base64).
+vault_kubernetes_secrets_encryption_key: "<openssl rand -base64 32>"
+
+# Sealed Secrets key pair (phase 3, helm/platform): the same in every cluster recreated by "make up",
+# so that the SealedSecrets committed in the repository can always be decrypted. The
+# certificate is public and also lets kubeseal seal offline (kubeseal --cert).
+vault_sealed_secrets_tls_crt: |
+  <self-signed certificate, PEM, RSA 4096, 10 years>
+vault_sealed_secrets_tls_key: |
+  <private key, PEM>
+
+# Application secrets (phase 4): source of the SealedSecrets of the Helm chart, written
+# by "make app-seal ENV=<env>" into helm/logistics/environments/<env>.secrets.yaml.
+# PostgreSQL password of the "logistics" account (owner of the database).
+vault_app_database_password: "<openssl rand -hex 24>"
+# Bearer token of the scanners and driver applications (parcel creation and positions).
+vault_app_api_write_token: "<openssl rand -hex 32>"
+# Bearer token of the administration page (/admin): the only one that reads personal data.
+vault_app_api_admin_token: "<openssl rand -hex 32>"
+
+# Monitoring (phase 7, helm/platform): password of the Grafana "admin" account (make grafana).
+vault_grafana_admin_password: "<openssl rand -hex 24>"
+# Alert e-mails through Amazon SES (helm/platform): copied by make vault-init from the output
+# alert_smtp of terraform/bootstrap, never typed in. The key can only send from the
+# sender to the recipient below.
+vault_alertmanager_smtp_smarthost: "email-smtp.eu-west-3.amazonaws.com:587"
+vault_alertmanager_smtp_from: "alerts@vae-ambre-bertucci.eu"
+vault_alertmanager_smtp_to: "<alert_email of terraform/bootstrap>"
+vault_alertmanager_smtp_username: "<access key ID of the alert-smtp IAM user>"
+vault_alertmanager_smtp_password: "<SES SMTP password derived from its secret key>"
+
+# Sign-in to the monitoring interfaces through Amazon Cognito (phase 7, helm/platform):
+# copied by make vault-init from the output monitoring_oidc of terraform/bootstrap, never
+# typed in. One app client per interface and environment.
+vault_monitoring_oidc_issuer: "https://cognito-idp.eu-west-3.amazonaws.com/<user pool ID>"
+vault_monitoring_oidc_sign_in_base: "https://vae-plateforme-logistique-monitoring.auth.eu-west-3.amazoncognito.com"
+vault_monitoring_oidc_grafana_client_id: "<app client ID>"
+vault_monitoring_oidc_grafana_client_secret: "<app client secret>"
+vault_monitoring_oidc_prometheus_client_id: "<app client ID>"
+vault_monitoring_oidc_prometheus_client_secret: "<app client secret>"
+vault_monitoring_oidc_alertmanager_client_id: "<app client ID>"
+vault_monitoring_oidc_alertmanager_client_secret: "<app client secret>"
+# Keys encrypting the session cookie of each oauth2-proxy (32 bytes).
+vault_oauth2_proxy_prometheus_cookie_secret: "<openssl rand -hex 16>"
+vault_oauth2_proxy_alertmanager_cookie_secret: "<openssl rand -hex 16>"

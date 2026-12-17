@@ -1,0 +1,21 @@
+---
+- name: Enable the daily package list update and unattended upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+    owner: root
+    group: root
+    mode: "0644"
+
+# 50unattended-upgrades (from the package) already limits upgrades to the security
+# origins; this file only adds the project rules.
+- name: Configure unattended upgrades (security only, no reboot, no Kubernetes)
+  ansible.builtin.template:
+    src: 52unattended-upgrades-vae.j2
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-vae
+    owner: root
+    group: root
+    mode: "0644"

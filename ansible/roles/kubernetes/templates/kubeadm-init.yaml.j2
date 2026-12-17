@@ -1,0 +1,74 @@
+# {{ ansible_managed }}
+# kubeadm init configuration of the first control plane node.
+# Reference: https://kubernetes.io/docs/reference/config-api/kubeadm-config.v1beta4/
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+certificateKey: "{{ kubernetes_certificate_key }}"
+localAPIEndpoint:
+  advertiseAddress: "{{ kubernetes_node_ip }}"
+  bindPort: {{ kubernetes_api_port }}
+nodeRegistration:
+  {{ kubernetes_node_registration | to_nice_yaml(indent=2, width=1000) | indent(2) | trim }}
+timeouts:
+  controlPlaneComponentHealthCheck: 5m
+  kubernetesAPICall: {{ kubernetes_api_call_timeout }}
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+clusterName: {{ kubernetes_cluster_name }}
+kubernetesVersion: v{{ kubernetes_version }}
+# Every node and kubeconfig reaches the API through the internal load balancer (HA6).
+controlPlaneEndpoint: "{{ kubernetes_api_endpoint }}"
+networking:
+  podSubnet: {{ kubernetes_pod_subnet }}
+  serviceSubnet: {{ kubernetes_service_subnet }}
+  dnsDomain: cluster.local
+apiServer:
+  certSANs:
+    - "{{ kubernetes_api_host }}"
+  extraArgs:
+    - name: encryption-provider-config
+      value: /etc/kubernetes/encryption/config.yaml
+    - name: audit-policy-file
+      value: /etc/kubernetes/audit/policy.yaml
+    - name: audit-log-path
+      value: {{ kubernetes_audit_log_dir }}/audit.log
+    - name: audit-log-maxage
+      value: "{{ kubernetes_audit_log_maxage }}"
+    - name: audit-log-maxbackup
+      value: "{{ kubernetes_audit_log_maxbackup }}"
+    - name: audit-log-maxsize
+      value: "{{ kubernetes_audit_log_maxsize }}"
+    - name: profiling
+      value: "false"
+  extraVolumes:
+    - name: encryption-config
+      hostPath: /etc/kubernetes/encryption
+      mountPath: /etc/kubernetes/encryption
+      readOnly: true
+      pathType: Directory
+    - name: audit-policy
+      hostPath: /etc/kubernetes/audit
+      mountPath: /etc/kubernetes/audit
+      readOnly: true
+      pathType: Directory
+    - name: audit-log
+      hostPath: {{ kubernetes_audit_log_dir }}
+      mountPath: {{ kubernetes_audit_log_dir }}
+      readOnly: false
+      pathType: DirectoryOrCreate
+controllerManager:
+  extraArgs:
+    - name: profiling
+      value: "false"
+scheduler:
+  extraArgs:
+    - name: profiling
+      value: "false"
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+# Logs and images of the 20 GB root volume.
+containerLogMaxSize: 10Mi
+containerLogMaxFiles: 3

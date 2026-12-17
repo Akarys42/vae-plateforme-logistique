@@ -1,0 +1,51 @@
+---
+# Role tests: common, hardening, containerd and the kubernetes packages in an
+# Ubuntu 24.04 container with systemd. Requires Docker. Run from ansible/:
+#   molecule test        create, converge, idempotence (second run: changed=0), verify
+# Kernel settings, the firewall, auditd and the cluster creation cannot be tested in a
+# container: the roles skip them there, and the real servers check them (make config
+# run twice, make audit).
+driver:
+  name: docker
+platforms:
+  - name: vae-molecule-node
+    image: public.ecr.aws/docker/library/ubuntu:24.04
+    dockerfile: Dockerfile.j2
+    pre_build_image: false
+    command: /lib/systemd/systemd
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
+    groups:
+      - k8s_nodes
+      - worker
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/roles
+  # Host variables: they take precedence over the playbook group_vars (site.yml).
+  inventory:
+    host_vars:
+      vae-molecule-node:
+        env_name: molecule
+        vpc_cidr: 10.99.0.0/16
+        node_name: worker-a
+        admin_users:
+          - name: molecule-admin
+            public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeTestKeyOnlyNotARealKeyxxxxxxxxx molecule
+        kubernetes_bootstrap: false
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - converge
+    - idempotence
+    - verify
+    - destroy

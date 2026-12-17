@@ -1,0 +1,45 @@
+---
+- name: Give the administrators the cluster kubeconfig on the control plane nodes
+  when: kubernetes_is_control_plane | bool
+  block:
+    - name: Create the .kube directories
+      ansible.builtin.file:
+        path: "/home/{{ item }}/.kube"
+        state: directory
+        owner: "{{ item }}"
+        group: "{{ item }}"
+        mode: "0700"
+      loop: "{{ kubernetes_kubeconfig_users }}"
+
+    - name: Copy the administrator kubeconfig
+      ansible.builtin.copy:
+        src: "{{ kubernetes_admin_kubeconfig }}"
+        dest: "/home/{{ item }}/.kube/config"
+        remote_src: true
+        owner: "{{ item }}"
+        group: "{{ item }}"
+        mode: "0600"
+      loop: "{{ kubernetes_kubeconfig_users }}"
+
+# The kubelet may not set node-role labels itself (NodeRestriction admission).
+- name: Label the worker nodes
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ kubernetes_admin_kubeconfig }}
+    label node {{ hostvars[item]['node_name'] | default(item) }}
+    node-role.kubernetes.io/worker= --overwrite
+  loop: "{{ groups[kubernetes_worker_group] | intersect(ansible_play_hosts) }}"
+  register: kubernetes_worker_label
+  changed_when: "'not labeled' not in kubernetes_worker_label.stdout"
+  delegate_to: "{{ kubernetes_first_control_plane }}"
+  run_once: true
+
+# Access of the platform pipeline (Helm, phase 6). "kubectl apply" says "unchanged" when
+# nothing changes: a second run reports no change.
+- name: Create the service account of the platform pipeline
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig, "{{ kubernetes_admin_kubeconfig }}", apply, --filename, "-"]
+    stdin: "{{ lookup('ansible.builtin.template', 'platform-deployer.yaml.j2') }}"
+  register: kubernetes_platform_deployer_apply
+  changed_when: kubernetes_platform_deployer_apply.stdout_lines | reject('search', ' unchanged$') | list | length > 0
+  delegate_to: "{{ kubernetes_first_control_plane }}"
+  run_once: true

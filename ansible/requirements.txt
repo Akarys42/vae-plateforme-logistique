@@ -1,0 +1,13 @@
+# Control node tools (Python 3.12 or later, e.g. Ubuntu 24.04 under WSL).
+#   python3 -m venv ~/.venvs/vae && . ~/.venvs/vae/bin/activate
+#   make ansible-deps   (pip install -r requirements.txt, then the collections of
+#                        requirements.yml into ansible/.ansible/collections)
+# ansible-core only: the collections actually used are listed in requirements.yml.
+ansible-core==2.21.7
+# AWS SDK for the amazon.aws.aws_ec2 dynamic inventory.
+boto3>=1.40
+botocore>=1.40
+# Code analysis and role tests.
+ansible-lint==26.11.1
+molecule==26.12.0
+molecule-plugins[docker]==26.11.0

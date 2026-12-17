@@ -1,0 +1,38 @@
+## {{ ansible_managed }}
+## Audit rules of the project (SEC6). Search with: ausearch -k <key>
+
+## Accounts, groups and privileges
+-w /etc/passwd -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/sudoers -p wa -k privileges
+-w /etc/sudoers.d/ -p wa -k privileges
+
+## SSH and authentication
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+-w /etc/pam.d/ -p wa -k pam
+-w /var/log/lastlog -p wa -k logins
+
+## Network configuration and firewall
+-w /etc/hosts -p wa -k network
+-w /etc/netplan/ -p wa -k network
+-w /etc/ufw/ -p wa -k firewall
+-a always,exit -F arch=b64 -S sethostname,setdomainname -k network
+
+{% if 'k8s_nodes' in group_names %}
+## Container runtime and Kubernetes configuration
+-w /etc/containerd/ -p wa -k containerd
+-w /etc/kubernetes/ -p wa -k kubernetes
+{% endif %}
+
+## Kernel modules
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+
+## Commands run as root by a logged-in person (sudo included)
+-a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -F auid!=unset -k admin_commands
+
+## Scheduled tasks
+-w /etc/crontab -p wa -k cron
+-w /etc/cron.d/ -p wa -k cron

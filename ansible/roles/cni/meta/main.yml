@@ -1,0 +1,11 @@
+---
+galaxy_info:
+  role_name: cni
+  author: vae-plateforme-logistique
+  description: Calico pod network in VXLAN mode, installed by the Tigera operator.
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions: [noble]
+dependencies: []

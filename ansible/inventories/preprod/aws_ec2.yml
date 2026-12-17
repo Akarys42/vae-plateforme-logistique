@@ -1,0 +1,36 @@
+---
+# Dynamic inventory of the preprod environment: the EC2 instances created by
+# terraform/platform, found by their tags. Needs AWS credentials (AWS_PROFILE).
+#   ansible-inventory -i inventories/preprod --graph
+plugin: amazon.aws.aws_ec2
+regions:
+  - eu-west-3
+filters:
+  tag:Project: vae-plateforme-logistique
+  tag:Environment: preprod
+  instance-state-name: running
+
+# Inventory names are the Name tags (vae-plateforme-logistique-preprod-worker-a...).
+hostnames:
+  - tag:Name
+
+# Groups from the Role tag set by Terraform: bastion, control_plane, worker; and one
+# group per availability zone: zone_eu_west_3a...
+keyed_groups:
+  - key: tags.Role | replace('-', '_')
+    prefix: ""
+    separator: ""
+  - key: placement.availability_zone | replace('-', '_')
+    prefix: zone
+
+groups:
+  k8s_nodes: tags.Role in ['control-plane', 'worker']
+
+compose:
+  # The bastion is reached on its public address, the nodes on their private address
+  # through the bastion (see group_vars/all/connection.yml).
+  ansible_host: public_ip_address if tags.Role == 'bastion' else private_ip_address
+  # Short name used as hostname and Kubernetes node name: control-plane-a, worker-b...
+  node_name: tags.Name | regex_replace('^' ~ tags.Project ~ '-' ~ tags.Environment ~ '-', '')
+  availability_zone: placement.availability_zone
+  private_ip: private_ip_address

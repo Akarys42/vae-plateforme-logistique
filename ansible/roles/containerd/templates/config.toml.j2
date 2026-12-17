@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# containerd 2.x configuration (format version 3). Only the values that differ from the
+# defaults are set: see "containerd config default".
+version = 3
+
+[plugins.'io.containerd.cri.v1.images'.pinned_images]
+  sandbox = '{{ containerd_sandbox_image }}'
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+  # Same cgroup driver as the kubelet (kubeadm default): systemd.
+  SystemdCgroup = true

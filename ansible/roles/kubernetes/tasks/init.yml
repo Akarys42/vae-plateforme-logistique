@@ -1,0 +1,59 @@
+---
+- name: Check whether the cluster already exists
+  ansible.builtin.stat:
+    path: "{{ kubernetes_admin_kubeconfig }}"
+  register: kubernetes_admin_conf
+
+- name: Create the cluster
+  when: not kubernetes_admin_conf.stat.exists
+  block:
+    - name: Look for the leftovers of an interrupted kubeadm init
+      ansible.builtin.find:
+        paths: /etc/kubernetes/manifests
+        patterns: "*.yaml"
+      register: kubernetes_leftover_manifests
+
+    - name: Reset the node after an interrupted kubeadm init
+      ansible.builtin.command: kubeadm reset --force
+      when: kubernetes_leftover_manifests.matched > 0
+      changed_when: true
+
+    - name: Write the kubeadm init configuration
+      ansible.builtin.template:
+        src: kubeadm-init.yaml.j2
+        dest: /etc/kubernetes/kubeadm-init.yaml
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    # --upload-certs: the control plane certificates are stored in the cluster,
+    # encrypted with the certificate key, for the other control plane nodes (2 hours).
+    - name: Run kubeadm init
+      ansible.builtin.command: >-
+        kubeadm init
+        --config /etc/kubernetes/kubeadm-init.yaml
+        --upload-certs
+      register: kubernetes_init
+      changed_when: true
+
+  rescue:
+    - name: Show why kubeadm init failed
+      ansible.builtin.debug:
+        msg: "{{ (kubernetes_init.stderr_lines | default([]))[-20:] }}"
+
+    - name: Stop after a failed kubeadm init
+      ansible.builtin.fail:
+        msg: >-
+          kubeadm init failed. Rerun the playbook: the node is reset first.
+          Logs: journalctl -u kubelet, crictl ps -a.
+
+- name: Wait for the API server through the internal load balancer
+  ansible.builtin.uri:
+    url: "https://{{ kubernetes_api_endpoint }}/readyz"
+    ca_path: /etc/kubernetes/pki/ca.crt
+    return_content: true
+  register: kubernetes_api_ready
+  until: kubernetes_api_ready.status == 200
+  retries: "{{ kubernetes_api_wait_retries }}"
+  delay: "{{ kubernetes_api_wait_delay }}"

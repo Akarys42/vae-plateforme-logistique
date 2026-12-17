@@ -1,0 +1,42 @@
+---
+# Lynis audit of every server (OBJ4): run once on new servers (before) and
+# once after "make config" (after). Reports are copied to ../.logs/lynis/.
+#   make audit ENV=preprod LABEL=before
+#   make audit ENV=preprod LABEL=after
+
+- name: Audit the servers with Lynis
+  hosts: all
+  become: true
+  vars:
+    audit_label: after
+    audit_report_dir: "{{ playbook_dir }}/../.logs/lynis/{{ env_name }}-{{ audit_label }}"
+  tasks:
+    - name: Install Lynis
+      ansible.builtin.apt:
+        name: lynis
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Run the Lynis audit
+      ansible.builtin.command: >-
+        lynis audit system --quick --no-colors
+        --report-file /var/log/lynis-report.dat
+        --logfile /var/log/lynis.log
+      changed_when: false
+
+    - name: Fetch the reports
+      ansible.builtin.fetch:
+        src: "{{ item }}"
+        dest: "{{ audit_report_dir }}/{{ node_name | default(inventory_hostname) }}-{{ item | basename }}"
+        flat: true
+      loop: [/var/log/lynis-report.dat, /var/log/lynis.log]
+
+    - name: Read the hardening index
+      ansible.builtin.command: grep -E '^hardening_index=' /var/log/lynis-report.dat
+      register: audit_index
+      changed_when: false
+
+    - name: Show the hardening index of each server
+      ansible.builtin.debug:
+        msg: "{{ node_name | default(inventory_hostname) }}: {{ audit_index.stdout | regex_replace('^hardening_index=', '') }}/100 ({{ audit_label }})"

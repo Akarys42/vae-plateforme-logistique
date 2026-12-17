@@ -1,0 +1,26 @@
+---
+# Local firewall of the Kubernetes nodes, a second layer behind the security
+# groups: the same F9 ports, accepted from the VPC only. Traffic routed to the pods is
+# not filtered here (routed policy "allow"): Calico and the NetworkPolicies (phase 3)
+# handle it.
+
+hardening_firewall_rules: >-
+  {{ firewall_node_rules
+     + (firewall_control_plane_rules if 'control_plane' in group_names else [])
+     + (firewall_worker_rules if 'worker' in group_names else []) }}
+
+firewall_node_rules:
+  - { rule: allow, port: "22", proto: tcp, from_ip: "{{ vpc_cidr }}", comment: F4 SSH from the bastion }
+  - { rule: allow, port: "10250", proto: tcp, from_ip: "{{ vpc_cidr }}", comment: F9 kubelet API }
+  - { rule: allow, port: "4789", proto: udp, from_ip: "{{ vpc_cidr }}", comment: F9 Calico VXLAN }
+  - { rule: allow, port: "5473", proto: tcp, from_ip: "{{ vpc_cidr }}", comment: F9 Calico Typha }
+  - { rule: allow, port: "9100", proto: tcp, from_ip: "{{ vpc_cidr }}", comment: F9 node exporter }
+  # Pods reaching services of their own node (API server, kubelet, DNS).
+  - { rule: allow, from_ip: "{{ kubernetes_pod_subnet }}", comment: F9 Pods of the cluster }
+
+firewall_control_plane_rules:
+  - { rule: allow, port: "6443", proto: tcp, from_ip: "{{ vpc_cidr }}", comment: F6 F9 Kubernetes API }
+  - { rule: allow, port: "2379:2380", proto: tcp, from_ip: "{{ vpc_cidr }}", comment: F9 etcd }
+
+firewall_worker_rules:
+  - { rule: allow, port: "30000:32767", proto: tcp, from_ip: "{{ vpc_cidr }}", comment: F2 NodePorts }

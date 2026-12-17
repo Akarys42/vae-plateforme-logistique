@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Encryption of the Kubernetes Secrets in etcd. The key comes from Ansible Vault.
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources:
+      - secrets
+    providers:
+      - secretbox:
+          keys:
+            - name: key1
+              secret: {{ kubernetes_secrets_encryption_key }}
+      - identity: {}

@@ -1,0 +1,29 @@
+---
+# Environment and SSH access of the prod inventory. Kept with the inventory (and not
+# with the playbooks) so that ad hoc commands use it too: ansible -m ping all
+env_name: prod
+# Same value as vpc_cidr in terraform/platform/environments/prod.tfvars.
+vpc_cidr: 10.20.0.0/16
+
+ansible_user: ubuntu
+ansible_ssh_private_key_file: >-
+  {{ lookup('ansible.builtin.env', 'SSH_PRIVATE_KEY_FILE',
+            default=lookup('ansible.builtin.env', 'HOME') ~ '/.ssh/vae-plateforme') }}
+
+# Instances are recreated at every session with new host keys: each environment has its
+# own known_hosts file, emptied by "make down". A key is accepted the first time it is
+# seen, then any change is refused.
+ssh_known_hosts_file: "{{ inventory_dir }}/../../.ansible/known_hosts-{{ env_name }}"
+
+# Nodes have no public address: SSH goes through the bastion (ProxyCommand rather than
+# ProxyJump, which would ignore the options below for the bastion hop).
+ansible_ssh_common_args: >-
+  -o UserKnownHostsFile={{ ssh_known_hosts_file }}
+  -o StrictHostKeyChecking=accept-new
+  {% if 'bastion' not in group_names %}
+  -o ProxyCommand="ssh -W %h:%p -q
+  -i {{ ansible_ssh_private_key_file }}
+  -o UserKnownHostsFile={{ ssh_known_hosts_file }}
+  -o StrictHostKeyChecking=accept-new
+  {{ ansible_user }}@{{ hostvars[groups['bastion'][0]]['ansible_host'] }}"
+  {% endif %}

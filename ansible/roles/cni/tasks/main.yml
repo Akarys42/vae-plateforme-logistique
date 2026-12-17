@@ -1,0 +1,96 @@
+---
+# Runs on the first control plane node, once every node has joined.
+
+- name: Create the Calico manifests directory
+  ansible.builtin.file:
+    path: "{{ cni_manifests_dir }}/{{ cni_calico_version }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download the Tigera operator manifests
+  ansible.builtin.get_url:
+    url: "{{ cni_calico_manifests_url }}/{{ item.name }}"
+    dest: "{{ cni_manifests_dir }}/{{ cni_calico_version }}/{{ item.name }}"
+    checksum: "{{ item.checksum }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ cni_calico_manifests }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: cni_manifests_download
+
+- name: Check whether the Tigera operator runs
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ cni_kubeconfig }}
+    get deployment tigera-operator --namespace tigera-operator --output name
+  register: cni_operator
+  changed_when: false
+  check_mode: false # read-only: also runs in a dry run (--check)
+  failed_when: false
+
+# Server-side apply: the CRDs are too large for the annotation of a client-side apply.
+# Applied only for a new version or a missing operator, so that a second run reports
+# no change.
+- name: Install the Tigera operator and its CRDs
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ cni_kubeconfig }}
+    apply --server-side --force-conflicts
+    --filename {{ cni_manifests_dir }}/{{ cni_calico_version }}/{{ item.name }}
+  loop: "{{ cni_calico_manifests }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: cni_manifests_download is changed or cni_operator.rc != 0
+  changed_when: true
+
+- name: Wait for the Installation resource type
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ cni_kubeconfig }}
+    wait --for condition=established --timeout=120s
+    crd/installations.operator.tigera.io
+  changed_when: false
+  check_mode: false
+
+- name: Write the Calico installation
+  ansible.builtin.template:
+    src: installation.yaml.j2
+    dest: "{{ cni_manifests_dir }}/installation.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apply the Calico installation
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ cni_kubeconfig }}
+    apply --filename {{ cni_manifests_dir }}/installation.yaml
+  register: cni_installation
+  changed_when: "'unchanged' not in cni_installation.stdout"
+
+- name: Wait for Calico to be available
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ cni_kubeconfig }}
+    get tigerastatus calico
+    --output jsonpath={.status.conditions[?(@.type==\"Available\")].status}
+  register: cni_status
+  until: cni_status.stdout == "True"
+  retries: "{{ cni_ready_retries }}"
+  delay: "{{ cni_ready_delay }}"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Fail if Calico is not available
+  ansible.builtin.fail:
+    msg: >-
+      Calico is not available after {{ cni_ready_retries * cni_ready_delay }} s:
+      kubectl get tigerastatus; kubectl get pods -n calico-system -o wide
+  when: cni_status.stdout != "True"
+
+- name: Wait for every node to be ready
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ cni_kubeconfig }}
+    wait --for condition=Ready nodes --all --timeout=300s
+  changed_when: false
+  check_mode: false

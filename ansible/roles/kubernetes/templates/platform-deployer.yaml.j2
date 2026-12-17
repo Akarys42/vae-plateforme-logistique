@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# Access of the platform pipeline to the new cluster (Helm, helm/platform): everything
+# inside the cluster is installed by Helm, so this account is cluster administrator. It
+# holds no token: the pipeline requests one valid for one hour at each run.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ kubernetes_platform_deployer }}
+  namespace: {{ kubernetes_platform_deployer_namespace }}
+  labels:
+    app.kubernetes.io/part-of: pipelines
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ kubernetes_platform_deployer }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: {{ kubernetes_platform_deployer }}
+    namespace: {{ kubernetes_platform_deployer_namespace }}

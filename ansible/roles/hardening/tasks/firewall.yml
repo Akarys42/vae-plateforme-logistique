@@ -1,0 +1,30 @@
+---
+# SSH is allowed before the default policy is applied, so that the current connection
+# is never cut.
+- name: Allow the configured incoming traffic
+  community.general.ufw:
+    rule: "{{ item.rule | default('allow') }}"
+    port: "{{ item.port | default(omit) }}"
+    proto: "{{ item.proto | default('any') }}"
+    from_ip: "{{ item.from_ip | default('any') }}"
+    comment: "{{ item.comment | default(omit) }}"
+  loop: "{{ hardening_firewall_rules }}"
+  loop_control:
+    label: "{{ item.comment | default(item.port | default('any')) }}"
+
+- name: Accept routed traffic (pods, filtered by Calico and the NetworkPolicies)
+  community.general.ufw:
+    default: "{{ hardening_firewall_routed_policy }}"
+    direction: routed
+
+- name: Accept outgoing traffic (filtered by the security groups)
+  community.general.ufw:
+    default: allow
+    direction: outgoing
+
+- name: Refuse any other incoming traffic and enable the firewall
+  community.general.ufw:
+    default: deny
+    direction: incoming
+    state: enabled
+    logging: low

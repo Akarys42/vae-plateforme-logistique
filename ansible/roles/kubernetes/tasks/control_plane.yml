@@ -1,0 +1,32 @@
+---
+# Files read by the API server of every control plane node.
+
+- name: Create the control plane configuration directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/kubernetes/encryption, mode: "0700" }
+    - { path: /etc/kubernetes/audit, mode: "0755" }
+    - { path: "{{ kubernetes_audit_log_dir }}", mode: "0700" }
+
+# Kubernetes Secrets are encrypted in etcd with a key kept in Ansible Vault (SEC5).
+- name: Write the encryption configuration of the Secrets
+  ansible.builtin.template:
+    src: encryption-config.yaml.j2
+    dest: /etc/kubernetes/encryption/config.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Write the audit policy of the API server
+  ansible.builtin.template:
+    src: audit-policy.yaml.j2
+    dest: /etc/kubernetes/audit/policy.yaml
+    owner: root
+    group: root
+    mode: "0644"

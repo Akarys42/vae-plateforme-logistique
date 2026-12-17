@@ -1,0 +1,12 @@
+---
+# ansible-lint configuration (make lint-ansible, pipeline config of phase 6).
+profile: production
+exclude_paths:
+  - .ansible/
+  - .kube/
+  - "**/vault.yml"
+kinds:
+  - playbook: "site.yml"
+  - playbook: "audit.yml"
+  - playbook: "molecule/*/converge.yml"
+  - playbook: "molecule/*/verify.yml"

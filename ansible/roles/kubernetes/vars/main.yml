@@ -1,0 +1,25 @@
+---
+kubernetes_admin_kubeconfig: /etc/kubernetes/admin.conf
+kubernetes_api_endpoint: "{{ kubernetes_api_host }}:{{ kubernetes_api_port }}"
+kubernetes_is_control_plane: "{{ kubernetes_control_plane_group in group_names }}"
+kubernetes_is_first_control_plane: "{{ inventory_hostname == kubernetes_first_control_plane }}"
+
+# Node registration shared by kubeadm init and kubeadm join. The kubelet may set these
+# labels itself (NodeRestriction admission): zone and region are used by the topology
+# spread constraints of phase 4 and by the EBS volumes.
+kubernetes_node_registration:
+  name: "{{ kubernetes_node_name }}"
+  criSocket: unix:///run/containerd/containerd.sock
+  kubeletExtraArgs:
+    - name: node-ip
+      value: "{{ kubernetes_node_ip }}"
+    - name: node-labels
+      value: >-
+        {{ (['topology.kubernetes.io/region=' ~ kubernetes_region]
+            + (['topology.kubernetes.io/zone=' ~ kubernetes_node_zone] if kubernetes_node_zone else [])
+            + (['node.kubernetes.io/instance-type=' ~ kubernetes_node_instance_type] if kubernetes_node_instance_type else []))
+           | join(',') }}
+    - name: image-credential-provider-config
+      value: /etc/kubernetes/credential-provider.yaml
+    - name: image-credential-provider-bin-dir
+      value: "{{ kubernetes_credential_provider_bin_dir }}"

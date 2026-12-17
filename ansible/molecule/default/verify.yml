@@ -1,0 +1,59 @@
+---
+- name: Verify the configured server
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read the effective SSH server configuration
+      ansible.builtin.command: sshd -T -C user=ubuntu,host=localhost,addr=127.0.0.1
+      register: verify_sshd
+      changed_when: false
+
+    - name: Check the SSH hardening
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in verify_sshd.stdout_lines"
+          - "'passwordauthentication no' in verify_sshd.stdout_lines"
+          - "'kbdinteractiveauthentication no' in verify_sshd.stdout_lines"
+          - "'allowtcpforwarding no' in verify_sshd.stdout_lines"
+          - "'maxauthtries 3' in verify_sshd.stdout_lines"
+          - "'allowusers molecule-admin' in verify_sshd.stdout_lines"
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+
+    - name: Check the security and Kubernetes packages
+      ansible.builtin.assert:
+        that:
+          - "item in ansible_facts.packages"
+        quiet: true
+      loop: [auditd, chrony, containerd.io, fail2ban, kubeadm, kubectl, kubelet, ufw, unattended-upgrades]
+
+    - name: Read the kubeadm version
+      ansible.builtin.command: kubeadm version --output short
+      register: verify_kubeadm
+      changed_when: false
+
+    - name: Check the Kubernetes version
+      ansible.builtin.assert:
+        that: verify_kubeadm.stdout is search('v1\.37\.')
+
+    - name: Check that the Kubernetes packages are held
+      ansible.builtin.command: apt-mark showhold
+      register: verify_hold
+      changed_when: false
+      failed_when: "'kubeadm' not in verify_hold.stdout_lines"
+
+    - name: Check the containerd cgroup driver
+      ansible.builtin.command: grep -q 'SystemdCgroup = true' /etc/containerd/config.toml
+      changed_when: false
+
+    - name: Check that the administrator account has no usable password
+      ansible.builtin.command: passwd --status molecule-admin
+      register: verify_passwd
+      changed_when: false
+      failed_when: verify_passwd.stdout.split()[1] != 'L'
+
+    - name: Check fail2ban
+      ansible.builtin.command: fail2ban-client status sshd
+      changed_when: false

@@ -1,0 +1,121 @@
+---
+# Container runtime of the Kubernetes nodes.
+
+- name: Load the kernel modules needed by Kubernetes networking
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+    persistent: present
+  loop: "{{ containerd_kernel_modules }}"
+  when: not containerd_in_container | bool
+
+- name: Set the kernel parameters needed by Kubernetes networking
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/80-kubernetes.conf
+    sysctl_set: true
+    state: present
+  loop: "{{ containerd_sysctl | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: not containerd_in_container | bool
+
+- name: Turn swap off (kubelet requirement)
+  ansible.builtin.command: swapoff --all
+  when:
+    - not containerd_in_container | bool
+    - ansible_facts['swaptotal_mb'] | default(0) | int > 0
+  changed_when: true
+
+- name: Remove swap from fstab
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#].*\sswap\s.*)$'
+    replace: '# \1'
+
+- name: Add the Docker package repository (containerd.io)
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: "{{ containerd_apt_repository }}"
+    suites: ["{{ ansible_facts['distribution_release'] }}"]
+    components: [stable]
+    architectures: [amd64]
+    signed_by: "{{ containerd_apt_repository }}/gpg"
+    state: present
+
+- name: Install containerd
+  ansible.builtin.apt:
+    name: "{{ containerd_package }}"
+    state: present
+    update_cache: true
+
+- name: Configure containerd (CRI enabled, systemd cgroup driver)
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/containerd/config.toml
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart containerd
+
+- name: Point crictl to containerd
+  ansible.builtin.copy:
+    dest: /etc/crictl.yaml
+    content: |
+      runtime-endpoint: unix:///run/containerd/containerd.sock
+      image-endpoint: unix:///run/containerd/containerd.sock
+      timeout: 10
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable containerd
+  ansible.builtin.systemd_service:
+    name: containerd
+    enabled: true
+    state: "{{ omit if containerd_in_container | bool else 'started' }}"
+
+# The containerd and kubernetes roles share a play: without this, the restart would
+# only happen at the end of the play, after kubeadm init, and containerd would still
+# run with the package configuration (disabled_plugins = ["cri"]).
+- name: Apply the new containerd configuration now
+  ansible.builtin.meta: flush_handlers
+
+# Also repairs a node left by an earlier run, where the configuration file is already
+# right (no change, no handler) but containerd still runs the old one.
+- name: Check that the CRI plugin is loaded
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    ctr plugins ls | awk '$1 == "io.containerd.grpc.v1" && $2 == "cri" { print $NF }'
+  args:
+    executable: /bin/bash
+  register: containerd_cri_status
+  changed_when: false
+  check_mode: false # read-only: also runs in a dry run (--check)
+  failed_when: false
+  when: not containerd_in_container | bool
+
+- name: Restart containerd when the CRI plugin is not loaded
+  ansible.builtin.systemd_service:
+    name: containerd
+    state: restarted
+  when:
+    - not containerd_in_container | bool
+    - containerd_cri_status.stdout | trim != "ok"
+  changed_when: true
+
+- name: Wait for the CRI plugin
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    ctr plugins ls | awk '$1 == "io.containerd.grpc.v1" && $2 == "cri" { print $NF }'
+  args:
+    executable: /bin/bash
+  register: containerd_cri_ready
+  until: containerd_cri_ready.stdout | trim == "ok"
+  retries: 10
+  delay: 3
+  changed_when: false
+  check_mode: false
+  when: not containerd_in_container | bool

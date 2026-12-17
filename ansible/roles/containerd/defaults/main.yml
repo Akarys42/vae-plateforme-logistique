@@ -1,0 +1,20 @@
+---
+# containerd 2.x from the Docker repository: Kubernetes 1.36 and later no longer
+# support containerd 1.x (the version packaged by Ubuntu 24.04).
+containerd_apt_repository: https://download.docker.com/linux/ubuntu
+containerd_package: containerd.io
+
+# Pause image of the pods, aligned with kubeadm (kubeadm config images list).
+containerd_sandbox_image: registry.k8s.io/pause:3.10.2
+
+containerd_kernel_modules: [overlay, br_netfilter]
+containerd_sysctl:
+  net.bridge.bridge-nf-call-iptables: 1
+  net.bridge.bridge-nf-call-ip6tables: 1
+  net.ipv4.ip_forward: 1
+
+# In a test container (Molecule), kernel changes are skipped and containerd is not
+# started.
+containerd_in_container: >-
+  {{ ansible_facts['virtualization_type'] | default('')
+     in ['docker', 'podman', 'container', 'containerd'] }}

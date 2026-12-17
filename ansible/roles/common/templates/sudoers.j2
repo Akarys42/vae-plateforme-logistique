@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# Personal administrator accounts: SSH key only, no password, so sudo asks for none.
+# Every command is logged (journal, auditd).
+Defaults logfile=/var/log/sudo.log
+{% for user in common_admin_users %}
+{{ user.name }} ALL=(ALL:ALL) NOPASSWD: ALL
+{% endfor %}

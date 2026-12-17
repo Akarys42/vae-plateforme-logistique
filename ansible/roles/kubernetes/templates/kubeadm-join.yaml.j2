@@ -1,0 +1,24 @@
+# {{ ansible_managed }}
+# kubeadm join configuration, deleted once the node has joined (it holds a token).
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: "{{ kubernetes_api_endpoint }}"
+    token: "{{ kubernetes_join_token.stdout | trim }}"
+    caCertHashes:
+      - "sha256:{{ kubernetes_ca_hash.stdout | trim }}"
+nodeRegistration:
+  {{ kubernetes_node_registration | to_nice_yaml(indent=2, width=1000) | indent(2) | trim }}
+{% if kubernetes_is_control_plane | bool %}
+controlPlane:
+  localAPIEndpoint:
+    advertiseAddress: "{{ kubernetes_node_ip }}"
+    bindPort: {{ kubernetes_api_port }}
+  certificateKey: "{{ kubernetes_certificate_key }}"
+{% endif %}
+timeouts:
+  controlPlaneComponentHealthCheck: 5m
+  kubernetesAPICall: {{ kubernetes_api_call_timeout }}
+  discovery: 10m
+  tlsBootstrap: 10m

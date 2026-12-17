@@ -1,0 +1,38 @@
+---
+# Kubernetes installed with kubeadm (HA6): three control plane nodes with
+# stacked etcd behind the internal load balancer, then the worker nodes.
+
+- name: Install the Kubernetes packages
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Install the ECR credential provider
+  ansible.builtin.import_tasks: credential_provider.yml
+
+- name: Create the cluster
+  when: kubernetes_bootstrap | bool
+  block:
+    - name: Check the required variables
+      ansible.builtin.assert:
+        that:
+          - kubernetes_api_host | length > 0
+          - kubernetes_certificate_key is match('^[0-9a-f]{64}$')
+          - kubernetes_secrets_encryption_key is match('^[A-Za-z0-9+/]{43}=$')
+        fail_msg: >-
+          kubernetes_api_host and the vault secrets are required
+          (make vault-init ENV={{ env_name | default('<env>') }}).
+        quiet: true
+      no_log: true
+
+    - name: Prepare the control plane nodes
+      ansible.builtin.include_tasks: control_plane.yml
+      when: kubernetes_is_control_plane | bool
+
+    - name: Initialise the first control plane node
+      ansible.builtin.include_tasks: init.yml
+      when: kubernetes_is_first_control_plane | bool
+
+    - name: Join the other nodes
+      ansible.builtin.include_tasks: join.yml
+
+    - name: Label the nodes, give the administrators a kubeconfig and the platform pipeline an account
+      ansible.builtin.include_tasks: post_install.yml

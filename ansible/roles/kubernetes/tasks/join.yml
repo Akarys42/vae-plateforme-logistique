@@ -1,0 +1,87 @@
+---
+- name: Check whether the node is part of the cluster
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: kubernetes_kubelet_conf
+
+- name: List the nodes that still have to join
+  ansible.builtin.set_fact:
+    kubernetes_nodes_to_join: >-
+      {{ ansible_play_hosts | map('extract', hostvars)
+         | rejectattr('kubernetes_kubelet_conf.stat.exists')
+         | map(attribute='inventory_hostname') | list }}
+
+# A short-lived bootstrap token (30 minutes) is created for each run that adds nodes:
+# no join secret is kept anywhere.
+- name: Create the join credentials on the first control plane node
+  when: kubernetes_nodes_to_join | length > 0
+  delegate_to: "{{ kubernetes_first_control_plane }}"
+  run_once: true
+  block:
+    - name: Create a bootstrap token
+      ansible.builtin.command: kubeadm token create --ttl 30m --description "Ansible join"
+      register: kubernetes_join_token
+      changed_when: true
+      no_log: true
+
+    - name: Compute the hash of the cluster CA public key
+      ansible.builtin.shell: >-
+        set -o pipefail &&
+        openssl x509 -pubkey -noout -in /etc/kubernetes/pki/ca.crt
+        | openssl pkey -pubin -outform der
+        | sha256sum | cut -d ' ' -f 1
+      args:
+        executable: /bin/bash
+      register: kubernetes_ca_hash
+      changed_when: false
+
+    # The certificates uploaded by kubeadm init expire after 2 hours: upload them again
+    # before control plane nodes join.
+    - name: Upload the control plane certificates
+      ansible.builtin.command: >-
+        kubeadm init phase upload-certs --upload-certs
+        --certificate-key {{ kubernetes_certificate_key }}
+      when: kubernetes_nodes_to_join | intersect(groups[kubernetes_control_plane_group]) | length > 0
+      changed_when: true
+      no_log: true
+
+- name: Join the cluster
+  when: not kubernetes_kubelet_conf.stat.exists
+  block:
+    - name: Look for the leftovers of an interrupted kubeadm join
+      ansible.builtin.find:
+        paths: [/etc/kubernetes/manifests, /etc/kubernetes/pki]
+        patterns: ["*.yaml", "ca.crt"]
+      register: kubernetes_leftovers
+
+    - name: Reset the node after an interrupted kubeadm join
+      ansible.builtin.command: kubeadm reset --force
+      when: kubernetes_leftovers.matched > 0
+      changed_when: true
+
+    - name: Write the kubeadm join configuration
+      ansible.builtin.template:
+        src: kubeadm-join.yaml.j2
+        dest: /etc/kubernetes/kubeadm-join.yaml
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    # One control plane node at a time: each one adds an etcd member.
+    - name: Join the control plane nodes, one at a time
+      ansible.builtin.command: kubeadm join --config /etc/kubernetes/kubeadm-join.yaml
+      when: kubernetes_is_control_plane | bool
+      throttle: 1
+      changed_when: true
+
+    - name: Join the worker nodes
+      ansible.builtin.command: kubeadm join --config /etc/kubernetes/kubeadm-join.yaml
+      when: not kubernetes_is_control_plane | bool
+      changed_when: true
+
+  always:
+    - name: Remove the join configuration (it holds the token)
+      ansible.builtin.file:
+        path: /etc/kubernetes/kubeadm-join.yaml
+        state: absent

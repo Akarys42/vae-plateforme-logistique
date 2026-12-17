@@ -1,0 +1,95 @@
+---
+# Configuration of an environment created by "make up" (phase 2): one playbook, run by
+# "make config ENV=<env>". A second run must report changed=0.
+# Ansible prepares the Linux servers and creates the Kubernetes cluster (nodes, Calico,
+# access); everything that runs inside the cluster is installed by Helm afterwards
+# (helm/platform, "make platform ENV=<env>").
+
+- name: Wait for the servers created by Terraform
+  hosts: all
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Wait for SSH and cloud-init
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    # Exit code 2: finished with warnings ("degraded"), not an error.
+    - name: Wait for cloud-init to finish (it runs apt at first boot)
+      ansible.builtin.shell: command -v cloud-init >/dev/null || exit 0; cloud-init status --wait
+      register: cloud_init_status
+      changed_when: false
+      check_mode: false # read-only: also runs in a dry run (--check)
+      failed_when: cloud_init_status.rc not in [0, 2]
+
+- name: Configure and harden every server
+  hosts: all
+  become: true
+  roles:
+    - role: common
+      tags: [common]
+    - role: hardening
+      tags: [hardening]
+
+- name: Install Kubernetes
+  hosts: k8s_nodes
+  become: true
+  roles:
+    - role: containerd
+      tags: [containerd]
+    - role: kubernetes
+      tags: [kubernetes]
+
+- name: Install the pod network
+  hosts: control_plane
+  become: true
+  tasks:
+    - name: Install Calico from the first control plane node
+      ansible.builtin.include_role:
+        name: cni
+        apply:
+          tags: [cni]
+      when: inventory_hostname == groups['control_plane'] | sort | first
+      tags: [cni]
+
+- name: Write the kubeconfig of the workstation
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  tags: [kubeconfig]
+  tasks:
+    - name: Read the administrator kubeconfig
+      ansible.builtin.slurp:
+        src: /etc/kubernetes/admin.conf
+      register: admin_kubeconfig
+      run_once: true
+      delegate_to: "{{ groups['control_plane'] | sort | first }}"
+      no_log: true
+
+    - name: Create the local kubeconfig directory
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.kube"
+        state: directory
+        mode: "0700"
+      run_once: true
+      delegate_to: localhost
+      become: false
+
+    # The API is private: kubectl goes through an SSH tunnel to the bastion
+    # (make tunnel), hence 127.0.0.1 and the certificate name of the load balancer.
+    - name: Write the kubeconfig for the SSH tunnel
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/.kube/kubeconfig-{{ env_name }}"
+        content: |
+          {%- set config = admin_kubeconfig.content | b64decode | from_yaml -%}
+          {%- set cluster = config.clusters[0] -%}
+          {%- set tunnel = cluster.cluster | combine({
+                'server': 'https://127.0.0.1:' ~ (kubeconfig_tunnel_port | default(6443)),
+                'tls-server-name': kubernetes_api_host}) -%}
+          {{ config | combine({'clusters': [cluster | combine({'cluster': tunnel})]}) | to_nice_yaml(indent=2) }}
+        mode: "0600"
+      run_once: true
+      delegate_to: localhost
+      become: false
+      no_log: true
+      diff: false

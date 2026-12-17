@@ -1,0 +1,11 @@
+---
+# The bastion relays SSH to the nodes (ProxyCommand ssh -W) and the tunnel to the
+# Kubernetes API (make tunnel): TCP forwarding must stay allowed here, and only here.
+hardening_ssh_allow_tcp_forwarding: true
+
+hardening_firewall_rules:
+  - rule: allow
+    port: "22"
+    proto: tcp
+    from_ip: any
+    comment: F3 SSH from administrators, source filtered by the security group

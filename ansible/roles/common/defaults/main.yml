@@ -1,0 +1,36 @@
+---
+# Hostname: short node name computed by the inventory (control-plane-a, worker-b...).
+common_hostname: "{{ node_name | default(inventory_hostname_short) }}"
+common_timezone: Etc/UTC
+
+common_base_packages:
+  - bash-completion
+  - ca-certificates
+  - curl
+  - gnupg
+  - htop
+  - jq
+  - unzip
+  - vim
+
+# Amazon Time Sync Service, a link-local address reachable from every instance without
+# any security group rule or NAT gateway.
+common_ntp_servers:
+  - 169.254.169.123
+
+# Personal administrator accounts: [{ name, public_key }]. SSH key only, no password,
+# sudo without password (the account has none).
+common_admin_users: []
+
+# Extra SSH keys of the automation account (ansible_user), e.g. the pipeline key.
+# Added next to the existing keys (the key pair of the instance is kept).
+common_automation_keys: []
+
+# Persistent system journal, size capped.
+common_journal_max_use: 500M
+
+# In a test container (Molecule), tasks that change the kernel or the host clock are
+# skipped.
+common_in_container: >-
+  {{ ansible_facts['virtualization_type'] | default('')
+     in ['docker', 'podman', 'container', 'containerd'] }}

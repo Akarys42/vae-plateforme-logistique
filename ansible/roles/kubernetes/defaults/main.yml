@@ -1,0 +1,59 @@
+---
+kubernetes_version: "1.37.4"
+kubernetes_apt_repository: "https://pkgs.k8s.io/core:/stable:/v{{ kubernetes_version.split('.')[:2] | join('.') }}/deb/"
+kubernetes_packages: [kubelet, kubeadm, kubectl]
+
+# false: install the packages only (Molecule tests), without creating the cluster.
+kubernetes_bootstrap: true
+
+# Internal load balancer in front of the API servers (HA6): kubeadm controlPlaneEndpoint.
+kubernetes_api_host: ""
+kubernetes_api_port: 6443
+kubernetes_cluster_name: kubernetes
+kubernetes_pod_subnet: 192.168.0.0/16
+kubernetes_service_subnet: 10.96.0.0/12
+kubernetes_region: eu-west-3
+
+kubernetes_control_plane_group: control_plane
+kubernetes_worker_group: worker
+kubernetes_first_control_plane: "{{ groups[kubernetes_control_plane_group] | sort | first }}"
+
+kubernetes_node_name: "{{ node_name | default(inventory_hostname_short) }}"
+kubernetes_node_ip: "{{ private_ip | default(ansible_facts['default_ipv4']['address']) }}"
+kubernetes_node_zone: "{{ availability_zone | default('') }}"
+kubernetes_node_instance_type: "{{ instance_type | default('') }}"
+
+# Secrets (Ansible Vault, see group_vars and inventories/<env>/group_vars/all/vault.yml).
+kubernetes_certificate_key: ""
+kubernetes_secrets_encryption_key: ""
+
+# The internal load balancer registers a new target in one to three minutes: kubeadm
+# and the playbook wait for it.
+kubernetes_api_call_timeout: 5m
+kubernetes_api_wait_retries: 60
+kubernetes_api_wait_delay: 10
+
+# Audit log of the API server, on each control plane node.
+kubernetes_audit_log_dir: /var/log/kubernetes/audit
+kubernetes_audit_log_maxage: 7
+kubernetes_audit_log_maxbackup: 3
+kubernetes_audit_log_maxsize: 50
+
+# Kubelet credential provider for the private ECR registry (images of phase 4): the
+# node IAM role allows the pull, no secret is stored in the cluster.
+kubernetes_ecr_credential_provider_version: v1.37.1
+kubernetes_ecr_credential_provider_url: >-
+  https://storage.googleapis.com/k8s-artifacts-prod/binaries/cloud-provider-aws/{{
+  kubernetes_ecr_credential_provider_version }}/linux/amd64/ecr-credential-provider-linux-amd64
+kubernetes_ecr_credential_provider_checksum: sha256:f05b9d72cfd73782e75943d746172cbad5bc89a0e42b0cd98b784565f1bfe33e
+kubernetes_credential_provider_bin_dir: /usr/local/lib/kubelet/credential-providers
+
+# Administrator accounts that receive the cluster administrator kubeconfig on the
+# control plane nodes.
+kubernetes_kubeconfig_users: "{{ [ansible_user | default('ubuntu')] + (common_admin_users | default([]) | map(attribute='name')) }}"
+
+# Service account of the platform pipeline (helm/platform, phase 6): installs the cluster
+# components with Helm. Cluster administrator, but without a stored credential: the
+# pipeline asks for a one-hour token at each run (scripts/ci/cluster-access.sh).
+kubernetes_platform_deployer: platform-deployer
+kubernetes_platform_deployer_namespace: kube-system

@@ -1,0 +1,18 @@
+---
+# Collections used by the playbooks, the inventory and the role tests; ansible-core
+# alone brings only ansible.builtin. Versions are those of the "ansible" 14.7.0 package,
+# tested with ansible-core 2.21.7.
+#   ansible-galaxy collection install -r requirements.yml -p .ansible/collections
+collections:
+  # Dynamic inventory: amazon.aws.aws_ec2 (inventories/<env>/aws_ec2.yml).
+  - name: amazon.aws
+    version: "11.5.1"
+  # authorized_key, sysctl and the profile_tasks callback (ansible.cfg).
+  - name: ansible.posix
+    version: "2.2.2"
+  # modprobe, timezone and ufw.
+  - name: community.general
+    version: "13.5.2"
+  # Docker driver of Molecule (molecule-plugins[docker]).
+  - name: community.docker
+    version: "5.4.1"

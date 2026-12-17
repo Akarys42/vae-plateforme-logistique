@@ -1,0 +1,28 @@
+---
+- name: Add the Kubernetes package repository
+  ansible.builtin.deb822_repository:
+    name: kubernetes
+    types: [deb]
+    uris: "{{ kubernetes_apt_repository }}"
+    suites: [/]
+    signed_by: "{{ kubernetes_apt_repository }}Release.key"
+    state: present
+
+- name: Install kubelet, kubeadm and kubectl
+  ansible.builtin.apt:
+    name: "{{ kubernetes_packages | map('regex_replace', '$', '=' ~ kubernetes_version ~ '-*') }}"
+    state: present
+    update_cache: true
+    allow_change_held_packages: true
+
+# Upgrades follow the kubeadm procedure, node by node, never apt upgrade.
+- name: Hold the Kubernetes packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ kubernetes_packages }}"
+
+- name: Enable the kubelet (it waits for kubeadm)
+  ansible.builtin.systemd_service:
+    name: kubelet
+    enabled: true

@@ -1,0 +1,10 @@
+// {{ ansible_managed }}
+Unattended-Upgrade::Package-Blacklist {
+{% for package in hardening_upgrade_blacklist %}
+    "{{ package }}";
+{% endfor %}
+};
+Unattended-Upgrade::Automatic-Reboot "{{ 'true' if hardening_auto_reboot | bool else 'false' }}";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::SyslogEnable "true";

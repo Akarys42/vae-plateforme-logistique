@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+# Calico configuration read by the Tigera operator.
+# Reference: https://docs.tigera.io/calico/latest/reference/installation/api
+apiVersion: operator.tigera.io/v1
+kind: Installation
+metadata:
+  name: default
+spec:
+  calicoNetwork:
+    bgp: Disabled
+    linuxDataplane: Iptables
+    nodeAddressAutodetectionV4:
+      kubernetes: NodeInternalIP
+    ipPools:
+      - name: default-ipv4-ippool
+        cidr: {{ cni_pod_subnet }}
+        blockSize: {{ cni_block_size }}
+        encapsulation: {{ cni_encapsulation }}
+        natOutgoing: Enabled
+        nodeSelector: all()

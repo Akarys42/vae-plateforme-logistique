@@ -1,0 +1,109 @@
+---
+# Base configuration shared by every server: name, time, packages, users.
+
+- name: Set the hostname
+  ansible.builtin.hostname:
+    name: "{{ common_hostname }}"
+    use: systemd
+  when: not common_in_container | bool
+
+- name: Keep the hostname across reboots (cloud-init would restore the EC2 one)
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/99-preserve-hostname.cfg
+    content: "preserve_hostname: true\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not common_in_container | bool
+
+- name: Resolve the hostname locally
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1\s'
+    line: "127.0.1.1 {{ common_hostname }}"
+    owner: root
+    group: root
+    mode: "0644"
+    unsafe_writes: "{{ common_in_container | bool }}" # /etc/hosts is bind-mounted in containers
+
+- name: Set the time zone
+  community.general.timezone:
+    name: "{{ common_timezone }}"
+
+- name: Install the base packages
+  ansible.builtin.apt:
+    name: "{{ common_base_packages + ['chrony'] }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Synchronise the clock with the Amazon Time Sync Service
+  ansible.builtin.template:
+    src: chrony.conf.j2
+    dest: /etc/chrony/chrony.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart chrony
+
+- name: Enable chrony
+  ansible.builtin.systemd_service:
+    name: chrony
+    enabled: true
+    state: started
+  when: not common_in_container | bool
+
+- name: Create the journald configuration directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep the system journal on disk, with a size limit
+  ansible.builtin.template:
+    src: journald.conf.j2
+    dest: /etc/systemd/journald.conf.d/10-vae.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart journald
+
+- name: Create the administrator accounts
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    shell: /bin/bash
+    groups: [adm, sudo]
+    append: true
+    password_lock: true
+  loop: "{{ common_admin_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Install the administrators' SSH keys
+  ansible.posix.authorized_key:
+    user: "{{ item.name }}"
+    key: "{{ item.public_key }}"
+    exclusive: true
+  loop: "{{ common_admin_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Install the extra keys of the automation account
+  ansible.posix.authorized_key:
+    user: "{{ ansible_user | default('ubuntu') }}"
+    key: "{{ item }}"
+    exclusive: false
+  loop: "{{ common_automation_keys }}"
+  loop_control:
+    label: "{{ item.split(' ') | last }}"
+
+- name: Allow the administrators to use sudo (no password exists for these accounts)
+  ansible.builtin.template:
+    src: sudoers.j2
+    dest: /etc/sudoers.d/90-vae-admins
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s

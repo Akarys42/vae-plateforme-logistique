@@ -1,0 +1,76 @@
+---
+# --- SSH (SEC2) --------------------------------------------------------------------------
+hardening_ssh_allow_users: [ubuntu]
+# Only the bastion relays connections (ProxyCommand, API tunnel).
+hardening_ssh_allow_tcp_forwarding: false
+hardening_ssh_max_auth_tries: 3
+hardening_ssh_login_grace_time: 30
+hardening_ssh_client_alive_interval: 300
+hardening_ssh_client_alive_count_max: 2
+
+# --- fail2ban (SEC2) ---------------------------------------------------------------------
+hardening_fail2ban_bantime: 1h
+hardening_fail2ban_findtime: 10m
+hardening_fail2ban_maxretry: 5
+hardening_fail2ban_ignoreip: [127.0.0.1/8, "::1"]
+
+# --- Local firewall (ufw) ----------------------------------------------------------------
+# Incoming traffic refused by default, except the rules below (community.general.ufw
+# parameters: rule, port, proto, from_ip, comment). Routed traffic (pods) is accepted:
+# Kubernetes and Calico filter it.
+hardening_firewall_enabled: true
+hardening_firewall_rules: []
+hardening_firewall_routed_policy: allow
+
+# --- Automatic security updates ----------------------------------------------------------
+# Security updates only, never a reboot (nodes are rebooted one by one after a drain
+# by procedure), never the container runtime or Kubernetes (held, upgraded by procedure).
+hardening_auto_reboot: false
+hardening_upgrade_blacklist: [containerd.io, kubelet, kubeadm, kubectl, cri-tools, kubernetes-cni]
+
+# --- Kernel parameters -------------------------------------------------------------------
+# net.ipv4.ip_forward is left alone: Kubernetes needs it (role containerd).
+hardening_sysctl:
+  fs.protected_fifos: 2
+  fs.protected_hardlinks: 1
+  fs.protected_regular: 2
+  fs.protected_symlinks: 1
+  fs.suid_dumpable: 0
+  kernel.dmesg_restrict: 1
+  kernel.kptr_restrict: 2
+  kernel.unprivileged_bpf_disabled: 1
+  kernel.yama.ptrace_scope: 1
+  net.core.bpf_jit_harden: 2
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.default.accept_redirects: 0
+  net.ipv4.conf.all.secure_redirects: 0
+  net.ipv4.conf.default.secure_redirects: 0
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  net.ipv4.conf.all.accept_source_route: 0
+  net.ipv4.conf.default.accept_source_route: 0
+  net.ipv4.icmp_echo_ignore_broadcasts: 1
+  net.ipv4.icmp_ignore_bogus_error_responses: 1
+  net.ipv4.tcp_syncookies: 1
+  net.ipv6.conf.all.accept_redirects: 0
+  net.ipv6.conf.default.accept_redirects: 0
+
+hardening_packages:
+  - apt-show-versions
+  - auditd
+  - debsums
+  - fail2ban
+  - libpam-tmpdir
+  - openssh-server
+  - python3-systemd
+  - ufw
+  - unattended-upgrades
+
+hardening_banner: |
+  Authorised access only. Every connection and command is logged.
+
+# In a test container (Molecule), tasks that change the kernel, the firewall or need
+# auditd are skipped.
+hardening_in_container: >-
+  {{ ansible_facts['virtualization_type'] | default('')
+     in ['docker', 'podman', 'container', 'containerd'] }}

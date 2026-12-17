@@ -1,0 +1,42 @@
+---
+- name: Set the hardened kernel parameters
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-hardening.conf
+    sysctl_set: true
+    state: present
+  loop: "{{ hardening_sysctl | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: not hardening_in_container | bool
+
+- name: Disable core dumps
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/90-no-core-dumps.conf
+    content: "* hard core 0\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Restrict the default permissions of new files
+  ansible.builtin.lineinfile:
+    path: /etc/login.defs
+    regexp: '^UMASK\s'
+    line: "UMASK\t\t027"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Disable unused file system and network kernel modules
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/90-vae-disabled.conf
+    content: |
+      # Managed by Ansible (role hardening): unused modules cannot be loaded.
+      {% for module in ['cramfs', 'freevxfs', 'hfs', 'hfsplus', 'jffs2', 'udf', 'dccp', 'sctp', 'rds', 'tipc', 'usb-storage'] %}
+      install {{ module }} /bin/false
+      blacklist {{ module }}
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0644"
