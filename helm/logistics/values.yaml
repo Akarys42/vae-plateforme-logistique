@@ -1,0 +1,220 @@
+# Default values of the logistics chart. Per-environment values:
+#   environments/<env>.yaml          host name, certificate issuer, sizes (committed)
+#   environments/<env>.secrets.yaml  sealed secrets (committed, encrypted: make app-seal)
+# Set at deploy time by "make app-deploy" or the app pipeline (phase 6):
+#   global.imageRegistry, global.imageTag
+
+global:
+  # <account>.dkr.ecr.eu-west-3.amazonaws.com: holds the account ID, never committed.
+  imageRegistry: ""
+  # Git commit of the images. The ECR repositories are immutable: one tag, one image.
+  imageTag: ""
+  imagePullPolicy: IfNotPresent
+
+# Public host name of the application (Route 53 record of the public load balancer).
+host: ""
+
+ingress:
+  className: nginx
+  # letsencrypt-staging or letsencrypt-production (ClusterIssuers of phase 3).
+  clusterIssuer: letsencrypt-staging
+  tlsSecretName: logistics-tls
+  # Required by the F5 NGINX Ingress Controller: the HTTP-01 challenge path is added to
+  # this Ingress instead of a second Ingress for the same host (refused by the controller).
+  annotations:
+    acme.cert-manager.io/http01-edit-in-place: "true"
+
+# --- Spreading and updates (HA3, HA9), shared by the front and the API -------------------
+topologySpread:
+  # One replica per zone as long as possible; never two more in one zone than in another.
+  zone:
+    maxSkew: 1
+    whenUnsatisfiable: DoNotSchedule
+  # Then spread over the nodes of a zone, as a preference only.
+  node:
+    maxSkew: 1
+    whenUnsatisfiable: ScheduleAnyway
+
+rollingUpdate:
+  # A new replica must be ready before an old one is removed (zero downtime, HA9).
+  maxUnavailable: 0
+  maxSurge: 1
+minReadySeconds: 5
+revisionHistoryLimit: 5
+
+# --- API ---------------------------------------------------------------------------------
+api:
+  image:
+    repository: vae/api
+  # Created by the platform (helm/platform, chart cluster-base), without any Kubernetes API permission.
+  serviceAccountName: api
+  port: 3000
+  # Used only when autoscaling is disabled.
+  replicas: 2
+  logLevel: info
+  # Swagger UI and OpenAPI description on https://<host>/api/docs/.
+  docsEnabled: true
+  # Seconds the API keeps serving after SIGTERM while it leaves the Service endpoints.
+  shutdownDelaySeconds: 5
+  terminationGracePeriodSeconds: 30
+  resources:
+    requests: { cpu: 100m, memory: 96Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+  # Horizontal Pod Autoscaler on CPU use (HA5): needs metrics-server (helm/platform).
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    scaleDownStabilizationSeconds: 300
+  # At least one replica stays up while nodes are drained (HA9).
+  podDisruptionBudget:
+    minAvailable: 1
+  probes:
+    # Startup: up to 60 s for the first answer, the other probes wait for it.
+    startup: { periodSeconds: 2, failureThreshold: 30, timeoutSeconds: 2 }
+    # Liveness: the process answers (never depends on the database: a database outage
+    # must not restart every API replica).
+    liveness: { periodSeconds: 10, failureThreshold: 3, timeoutSeconds: 2 }
+    # Readiness: the process and the database answer.
+    readiness: { periodSeconds: 5, failureThreshold: 2, timeoutSeconds: 3 }
+
+# --- Front -------------------------------------------------------------------------------
+front:
+  image:
+    repository: vae/front
+  serviceAccountName: front
+  port: 8080
+  replicas: 2
+  terminationGracePeriodSeconds: 15
+  # NGINX keeps serving this long after SIGTERM while it leaves the Service endpoints.
+  preStopSleepSeconds: 5
+  resources:
+    requests: { cpu: 20m, memory: 16Mi }
+    limits: { cpu: 200m, memory: 64Mi }
+  podDisruptionBudget:
+    minAvailable: 1
+  probes:
+    liveness: { periodSeconds: 10, failureThreshold: 3, timeoutSeconds: 2 }
+    readiness: { periodSeconds: 5, failureThreshold: 2, timeoutSeconds: 2 }
+
+# --- Database (CloudNativePG operator of phase 3) ------------------------------------------
+# The cluster name and port must match the NetworkPolicies of helm/platform (chart cluster-base).
+# Phase 5: synchronous replication, WAL archiving and daily backups to S3.
+database:
+  enabled: true
+  clusterName: logistics-db
+  # One instance per zone: a primary and two replicas (HA7).
+  instances: 3
+  name: logistics
+  owner: logistics
+  # Empty: the PostgreSQL image chosen by the operator version (pinned in helm/platform).
+  imageName: ""
+  storage:
+    # 5 GB instead of 100 GB in the design document (own funds, see the work log).
+    size: 5Gi
+    storageClass: gp3
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 512Mi }
+  parameters:
+    max_connections: "100"
+    shared_buffers: 64MB
+    # A WAL segment holding a write is archived at most 2 minutes after it: the
+    # transactions lost with the whole cluster stay under the 5 minutes of SLO4
+    # (CloudNativePG default: 5 minutes). Reached only if the three zones are lost.
+    # PostgreSQL forces no switch when nothing was written: a quiet database archives
+    # nothing, and the age of its last archive grows with nothing at risk.
+    archive_timeout: 2min
+  # Synchronous replication (HA7): a commit returns once the primary and at
+  # least one replica have written it, so a failover loses no committed transaction.
+  # "any 1": the first replica to answer, whichever it is (quorum), so a slow or lost
+  # replica does not block writes. The instances are in three different zones
+  # (anti-affinity above), so the synchronous copy is always in another zone.
+  synchronous:
+    enabled: true
+    method: any
+    number: 1
+    # required: writes wait (rather than silently going asynchronous) when no replica
+    # is left; two zones out of three must be lost for that to happen.
+    dataDurability: required
+  # Kept by "helm uninstall": deleting the data must be a deliberate action.
+  keepOnUninstall: true
+  # Client certificate authority (TLS to PostgreSQL, SEC3), created by the operator.
+  caSecretName: logistics-db-ca
+  # Continuous WAL archiving and base backups to the S3 bucket of the environment
+  # (HA8, BF6), through the Barman Cloud plugin installed by helm/platform.
+  # The native barmanObjectStore field of the operator is removed in CloudNativePG 1.32.
+  backup:
+    enabled: true
+    # Bucket created by Terraform (module storage): its name holds the account ID, so
+    # it is set at deploy time (make app-deploy), never committed.
+    bucket: ""
+    path: database
+    region: eu-west-3
+    # Credentials: IAM role of the nodes (policy limited to this bucket, phase 1),
+    # read through the instance metadata: no access key anywhere.
+    objectStoreName: logistics-db-backups
+    # Archive folder under the path; empty: the cluster name. Set a new one (e.g.
+    # logistics-db-2) when the cluster is recreated by a recovery (docs/restauration.md).
+    serverName: ""
+    # Base backups and WAL older than the recovery window are deleted by the plugin
+    # (design: 30 days). The bucket lifecycle rule only removes leftovers after that.
+    retentionPolicy: 30d
+    compression: gzip
+    # Daily base backup at 02:00 UTC (six fields: seconds first). "immediate" takes the
+    # first one as soon as the cluster exists: the environment rarely lives until 02:00,
+    # and a point-in-time restore needs a base backup older than the target time.
+    schedule: "0 0 2 * * *"
+    immediate: true
+    # Read from a replica when one is healthy, to spare the primary.
+    target: prefer-standby
+    sidecarResources:
+      requests: { cpu: 20m, memory: 64Mi }
+      limits: { memory: 256Mi }
+  # Metrics of the instances for Prometheus (phase 7): PodMonitor created only once the
+  # Prometheus operator CRDs exist.
+  podMonitor:
+    enabled: true
+    interval: 30s
+  # Disaster recovery (docs/restauration.md): create the cluster from S3 instead
+  # of an empty database. Only read when the Cluster object is created.
+  recovery:
+    enabled: false
+    # Archive folder to restore from (serverName of the lost cluster).
+    sourceServerName: logistics-db
+    # Point in time, RFC 3339 in UTC (2026-12-13T14:05:00Z); empty: last archived WAL.
+    targetTime: ""
+
+# --- Schema migrations and test data (Jobs run by Helm hooks) ------------------------------
+migrations:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+seed:
+  # Test data set (500 parcels): preproduction only.
+  enabled: false
+
+jobs:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 192Mi }
+
+# --- Secrets (SEC5) --------------------------------------------------------------
+# Values encrypted by kubeseal with the public key of the environment (make app-seal):
+# only the Sealed Secrets controller of that environment can decrypt them, and only into
+# these Secret names in this namespace (strict scope).
+sealedSecrets:
+  databaseCredentialsName: logistics-db-credentials
+  apiSecretName: logistics-api
+  encrypted:
+    databaseUsername: ""
+    databasePassword: ""
+    apiWriteToken: ""
+    apiAdminToken: ""
+
+# --- Monitoring (phase 7) ------------------------------------------------------------------
+# A ServiceMonitor is created only once the Prometheus operator CRDs are installed.
+serviceMonitor:
+  enabled: true
+  interval: 30s

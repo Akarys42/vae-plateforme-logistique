@@ -1,0 +1,56 @@
+{{- if and .Values.database.enabled .Values.database.backup.enabled }}
+{{- $db := .Values.database }}
+{{- $backup := $db.backup }}
+{{- $bucket := required "database.backup.bucket is required (S3 bucket of the environment, set by make app-deploy)" $backup.bucket }}
+# Object store of the database backups (HA8, BF6), read by the Barman Cloud
+# plugin: WAL archive and base backups under s3://<bucket>/<path>/<cluster name>/.
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: {{ $backup.objectStoreName }}
+  labels:
+    {{- include "logistics.labels" . | nindent 4 }}
+  {{- if $db.keepOnUninstall }}
+  # Kept with the cluster by "helm uninstall": its WAL archiving depends on it.
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  retentionPolicy: {{ $backup.retentionPolicy | quote }}
+  configuration:
+    destinationPath: {{ printf "s3://%s/%s" $bucket $backup.path | quote }}
+    s3Credentials:
+      inheritFromIAMRole: true
+    wal:
+      compression: {{ $backup.compression }}
+      maxParallel: 2
+    data:
+      compression: {{ $backup.compression }}
+      jobs: 2
+  instanceSidecarConfiguration:
+    env:
+      # boto3 needs the region; the bucket is encrypted by default (SSE-S3, SEC3).
+      - name: AWS_DEFAULT_REGION
+        value: {{ $backup.region | quote }}
+    resources:
+      {{- toYaml $backup.sidecarResources | nindent 6 }}
+---
+# Daily base backup, the starting point of any restore.
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $db.clusterName }}-daily
+  labels:
+    {{- include "logistics.labels" . | nindent 4 }}
+spec:
+  cluster:
+    name: {{ $db.clusterName }}
+  schedule: {{ $backup.schedule | quote }}
+  immediate: {{ $backup.immediate }}
+  target: {{ $backup.target }}
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+  # The Backup objects belong to the ScheduledBackup: removed with it.
+  backupOwnerReference: self
+{{- end }}

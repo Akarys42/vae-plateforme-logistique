@@ -1,0 +1,14 @@
+# Placeholder values to render and lint the chart without a cluster (make app-lint,
+# pipeline of phase 6). Never used for a deployment.
+global:
+  imageRegistry: 000000000000.dkr.ecr.eu-west-3.amazonaws.com
+  imageTag: lint
+sealedSecrets:
+  encrypted:
+    databaseUsername: placeholder
+    databasePassword: placeholder
+    apiWriteToken: placeholder
+    apiAdminToken: placeholder
+database:
+  backup:
+    bucket: vae-plateforme-logistique-env-preprod-backups-000000000000

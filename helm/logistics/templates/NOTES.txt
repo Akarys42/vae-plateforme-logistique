@@ -1,0 +1,7 @@
+Logistics {{ .Values.global.imageTag }} deployed in namespace {{ .Release.Namespace }}.
+
+  Application: https://{{ .Values.host }}/
+  Version:     https://{{ .Values.host }}/api/version
+  Certificate: {{ .Values.ingress.clusterIssuer }}
+
+Proofs of phase 4: make app-check ENV=<env>

@@ -1,0 +1,8 @@
+# Production (phase 9).
+host: vae-ambre-bertucci.eu
+
+ingress:
+  clusterIssuer: letsencrypt-production
+
+seed:
+  enabled: false

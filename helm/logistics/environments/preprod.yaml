@@ -1,0 +1,11 @@
+# Preproduction: same topology as production (OBJ7), test data loaded at each creation.
+host: preprod.vae-ambre-bertucci.eu
+
+ingress:
+  # The environment is recreated at each work session: the Let's Encrypt production
+  # limit (5 certificates per week for the same name) would be reached. Override with
+  # "make app-deploy ISSUER=letsencrypt-production" for the browser proof.
+  clusterIssuer: letsencrypt-staging
+
+seed:
+  enabled: true

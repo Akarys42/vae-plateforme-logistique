@@ -1,0 +1,21 @@
+{{- if and .Values.database.enabled .Values.database.podMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
+# PostgreSQL metrics (phase 7): the instance manager of each instance serves them on its
+# "metrics" port (9187, opened to the monitoring namespace by the NetworkPolicy
+# "database"): connections, replication lag, role of the instance, database size, WAL
+# archiving, and the last backup recorded by the Barman Cloud plugin. CloudNativePG no
+# longer creates this PodMonitor itself (enablePodMonitor is deprecated).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Values.database.clusterName }}
+  labels:
+    {{- include "logistics.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: {{ .Values.database.clusterName }}
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+      interval: {{ .Values.database.podMonitor.interval }}
+{{- end }}

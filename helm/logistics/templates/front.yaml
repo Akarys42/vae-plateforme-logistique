@@ -1,0 +1,88 @@
+{{- $component := dict "component" "front" "root" . -}}
+{{- $front := .Values.front -}}
+# Front: static files served by unprivileged NGINX, spread over the zones (HA3).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: front
+  labels:
+    {{- include "logistics.baseLabels" . | nindent 4 }}
+    {{- include "logistics.selector" $component | nindent 4 }}
+spec:
+  replicas: {{ $front.replicas }}
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  minReadySeconds: {{ .Values.minReadySeconds }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
+      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
+  selector:
+    matchLabels:
+      {{- include "logistics.selector" $component | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "logistics.baseLabels" . | nindent 8 }}
+        {{- include "logistics.selector" $component | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $front.serviceAccountName }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $front.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- include "logistics.podSecurityContext" (dict "uid" 101) | nindent 8 }}
+      topologySpreadConstraints:
+        {{- include "logistics.topologySpread" $component | nindent 8 }}
+      containers:
+        - name: front
+          image: {{ include "logistics.image" (dict "root" . "repository" $front.image.repository) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - { name: http, containerPort: {{ $front.port }} }
+          lifecycle:
+            # Keeps serving while the pod leaves the Service endpoints (HA9).
+            preStop:
+              sleep: { seconds: {{ $front.preStopSleepSeconds }} }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            {{- toYaml $front.probes.liveness | nindent 12 }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            {{- toYaml $front.probes.readiness | nindent 12 }}
+          resources:
+            {{- toYaml $front.resources | nindent 12 }}
+          securityContext:
+            {{- include "logistics.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            # Read-only root file system: NGINX writes its pid and temporary files here.
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: front
+  labels:
+    {{- include "logistics.baseLabels" . | nindent 4 }}
+    {{- include "logistics.selector" $component | nindent 4 }}
+spec:
+  selector:
+    {{- include "logistics.selector" $component | nindent 4 }}
+  ports:
+    - { name: http, port: {{ $front.port }}, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: front
+  labels:
+    {{- include "logistics.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ $front.podDisruptionBudget.minAvailable }}
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "logistics.selector" $component | nindent 6 }}

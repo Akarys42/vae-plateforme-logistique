@@ -1,0 +1,98 @@
+{{- if .Values.database.enabled }}
+{{- $db := .Values.database }}
+{{- if $db.recovery.enabled }}
+{{- if not $db.backup.enabled }}{{ fail "database.recovery needs database.backup.enabled (object store)" }}{{ end }}
+{{- if eq ($db.backup.serverName | default $db.clusterName) $db.recovery.sourceServerName }}
+{{- fail "database.backup.serverName must differ from database.recovery.sourceServerName: the operator refuses to archive into the folder it restores from" }}
+{{- end }}
+{{- end }}
+# PostgreSQL cluster managed by the CloudNativePG operator (BF5, HA7): one instance per
+# zone, automatic promotion of a replica if the primary is lost. The operator creates
+# the services <name>-rw (primary) and <name>-ro, the TLS certificates and the
+# PodDisruptionBudgets of the instances.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $db.clusterName }}
+  labels:
+    {{- include "logistics.labels" . | nindent 4 }}
+  {{- if $db.keepOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  instances: {{ $db.instances }}
+  {{- with $db.imageName }}
+  imageName: {{ . }}
+  {{- end }}
+  primaryUpdateStrategy: unsupervised
+  # Instances in different zones, never two on the same zone (HA2, HA7).
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: topology.kubernetes.io/zone
+    podAntiAffinityType: required
+  storage:
+    size: {{ $db.storage.size }}
+    storageClass: {{ $db.storage.storageClass }}
+  resources:
+    {{- toYaml $db.resources | nindent 4 }}
+  postgresql:
+    parameters:
+      {{- toYaml $db.parameters | nindent 6 }}
+    {{- if $db.synchronous.enabled }}
+    # Synchronous replication to at least one replica (HA7).
+    synchronous:
+      method: {{ $db.synchronous.method }}
+      number: {{ $db.synchronous.number }}
+      dataDurability: {{ $db.synchronous.dataDurability }}
+    {{- end }}
+  {{- if $db.backup.enabled }}
+  # WAL archiving through the Barman Cloud plugin (HA8): every WAL segment
+  # goes to S3 as soon as it is complete (and at least every archive_timeout).
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ $db.backup.objectStoreName }}
+        {{- with $db.backup.serverName }}
+        # Archive folder of this cluster, different from the one it was restored from.
+        serverName: {{ . }}
+        {{- end }}
+  {{- end }}
+  bootstrap:
+    {{- if $db.recovery.enabled }}
+    # Disaster recovery (procedure in docs/restauration.md): the cluster is created
+    # from the base backups and WAL archive in S3, up to targetTime or to the last
+    # archived transaction. Used only when the cluster is created.
+    recovery:
+      source: origin
+      database: {{ $db.name }}
+      owner: {{ $db.owner }}
+      # The owner keeps the password of the sealed secret: the API reconnects as is.
+      secret:
+        name: {{ .Values.sealedSecrets.databaseCredentialsName }}
+      {{- with $db.recovery.targetTime }}
+      recoveryTarget:
+        targetTime: {{ . | quote }}
+      {{- end }}
+    {{- else }}
+    initdb:
+      database: {{ $db.name }}
+      owner: {{ $db.owner }}
+      # Owner password from the sealed secret.
+      secret:
+        name: {{ .Values.sealedSecrets.databaseCredentialsName }}
+    {{- end }}
+  {{- if $db.recovery.enabled }}
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: {{ $db.backup.objectStoreName }}
+          serverName: {{ required "database.recovery.sourceServerName is required" $db.recovery.sourceServerName }}
+  {{- end }}
+  # No "postgres" superuser password: administration goes through the operator
+  # (kubectl cnpg psql), the application only knows its owner account (SEC4).
+  enableSuperuserAccess: false
+{{- end }}

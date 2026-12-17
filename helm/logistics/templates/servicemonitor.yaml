@@ -1,0 +1,18 @@
+{{- if and .Values.serviceMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor") }}
+# Prometheus reads /metrics on the API port (phase 7). Created only once the
+# kube-prometheus-stack CRDs exist, so that the chart installs before phase 7.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: api
+  labels:
+    {{- include "logistics.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "logistics.selector" (dict "component" "api" "root" .) | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+{{- end }}

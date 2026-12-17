@@ -1,0 +1,10 @@
+apiVersion: v2
+name: logistics
+description: >-
+  Parcel tracking application (front, API, PostgreSQL database managed by
+  CloudNativePG) of the demonstration logistics platform.
+type: application
+# Version of the chart; the version of the application is the image tag (Git commit).
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.33.0-0"
