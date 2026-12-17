@@ -3,10 +3,12 @@
 data "aws_caller_identity" "current" {}
 
 locals {
-  account_id          = data.aws_caller_identity.current.account_id
-  state_bucket_name   = "${var.project}-tfstate-${local.account_id}"
-  repository_fullname = "${var.github_owner}/${var.github_repository}"
-  oidc_subject_prefix = "repo:${local.repository_fullname}"
+  account_id        = data.aws_caller_identity.current.account_id
+  state_bucket_name = "${var.project}-tfstate-${local.account_id}"
+  # The repository uses immutable OIDC subjects: owner and repository carry their numeric
+  # IDs, so a renamed or recreated repository cannot reuse the roles. Check with:
+  #   gh api repos/<owner>/<repository>/actions/oidc/customization/sub
+  oidc_subject_prefix = "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repository}@${var.github_repository_id}"
 }
 
 resource "aws_s3_bucket" "state" {

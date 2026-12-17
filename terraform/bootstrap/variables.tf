@@ -22,6 +22,18 @@ variable "github_repository" {
   default     = "vae-plateforme-logistique"
 }
 
+variable "github_owner_id" {
+  description = "Numeric ID of the GitHub account, part of the immutable OIDC subject."
+  type        = number
+  default     = 44778521
+}
+
+variable "github_repository_id" {
+  description = "Numeric ID of the GitHub repository, part of the immutable OIDC subject."
+  type        = number
+  default     = 1492997838
+}
+
 variable "environments" {
   description = "Environments deployed by the pipelines. Each one has two GitHub environments: <env> (config and app pipelines) and <env>-infra (infra pipeline, approval required)."
   type        = list(string)
