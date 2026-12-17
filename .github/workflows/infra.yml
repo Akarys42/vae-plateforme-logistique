@@ -266,7 +266,7 @@ jobs:
 
   # --- Manual run: create or destroy one environment ----------------------------------
   manual:
-    name: ${{ inputs.action }} ${{ inputs.environment }}
+    name: Manual run (apply or destroy)
     needs: checks
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
