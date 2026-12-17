@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (ignored by Git) and fill in.
+alert_email = "alerts@example.com"
+
+# Monitoring accounts (Amazon Cognito): e-mail => admins or viewers.
+monitoring_users = {
+  "alerts@example.com" = "admins"
+}
