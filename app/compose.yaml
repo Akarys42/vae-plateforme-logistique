@@ -1,0 +1,84 @@
+# Local test environment (C5): the whole application on the workstation, with the same
+# images and the same constraints as in Kubernetes (unprivileged users, read-only root
+# file systems, no capability). Free, no AWS resource.
+#   make app-local-up      build, start, migrate and load the test data
+#   make app-local-down    stop and delete everything (database included)
+# Then open http://localhost:8000 (front) and http://localhost:8000/api/version.
+
+name: logistics
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-api-environment: &api-environment
+  PGHOST: database
+  PGPORT: "5432"
+  PGDATABASE: logistics
+  PGUSER: logistics
+  # Local only: never used outside this file.
+  PGPASSWORD: local-only-password
+  API_WRITE_TOKEN: local-only-token
+  API_ADMIN_TOKEN: local-only-admin-token
+  LOG_LEVEL: info
+
+services:
+  database:
+    image: postgres:18.1-alpine
+    environment:
+      POSTGRES_DB: logistics
+      POSTGRES_USER: logistics
+      POSTGRES_PASSWORD: local-only-password
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U logistics -d logistics]
+      interval: 2s
+      retries: 30
+    volumes:
+      - database:/var/lib/postgresql
+
+  migrate:
+    <<: *hardening
+    image: logistics-api:${APP_VERSION:-local}
+    pull_policy: never # built by "make app-build"
+    command: [src/migrate.js]
+    environment: *api-environment
+    depends_on:
+      database: { condition: service_healthy }
+
+  seed:
+    <<: *hardening
+    image: logistics-api:${APP_VERSION:-local}
+    pull_policy: never # built by "make app-build"
+    command: [src/seed.js]
+    environment: *api-environment
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  api:
+    <<: *hardening
+    image: logistics-api:${APP_VERSION:-local}
+    pull_policy: never # built by "make app-build"
+    environment: *api-environment
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  front:
+    <<: *hardening
+    image: logistics-front:${APP_VERSION:-local}
+    pull_policy: never
+    tmpfs: [/tmp]
+
+  # Plays the part of the Ingress: /api to the API, the rest to the front.
+  gateway:
+    image: nginxinc/nginx-unprivileged:1.31.7-alpine-slim
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./local/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:8000:8080"
+    depends_on: [api, front]
+
+volumes:
+  database:

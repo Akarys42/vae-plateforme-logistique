@@ -1,0 +1,24 @@
+{
+  "name": "logistics-api",
+  "version": "1.0.0",
+  "description": "Parcel tracking API of the demonstration logistics platform",
+  "private": true,
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/migrate.js",
+    "seed": "node src/seed.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@fastify/swagger": "9.10.0",
+    "@fastify/swagger-ui": "6.1.5",
+    "fastify": "5.12.9",
+    "pg": "8.23.1",
+    "prom-client": "15.1.3"
+  }
+}
