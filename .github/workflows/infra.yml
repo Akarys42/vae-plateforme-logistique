@@ -1,0 +1,319 @@
+# Infra pipeline (C2 C3 C8): the Terraform code of the environments.
+#
+#   pull request   format, validation, offline tests, Checkov, then the plan of each
+#                  environment, posted as a comment of the pull request;
+#   push on main   plan of each environment that exists, then apply after approval
+#                  (GitHub environment <env>-infra); a destroyed environment is left
+#                  alone: merging code never creates paid resources by itself;
+#   manual run     create (apply) or destroy one environment, after approval: used to
+#                  create production from an empty workspace.
+#
+# AWS access by OIDC federation, one IAM role per step (terraform/bootstrap/roles.tf):
+# infra-plan is read-only, infra-apply is only reachable from an <env>-infra
+# environment, hence after a manual approval. No access key is stored in GitHub.
+name: infra
+
+on:
+  pull_request:
+    paths:
+      - terraform/**
+      - scripts/ci/terraform-plan.sh
+      - .github/workflows/infra.yml
+  push:
+    branches: [main]
+    paths:
+      - terraform/platform/**
+      - scripts/ci/terraform-plan.sh
+      - .github/workflows/infra.yml
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        type: choice
+        options: [preprod, prod]
+        default: preprod
+      action:
+        description: apply (create or update) or destroy
+        type: choice
+        options: [apply, destroy]
+        default: apply
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-west-3
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TERRAFORM_VERSION: 1.17.3
+  CHECKOV_VERSION: 3.4.15
+  # Values kept out of the repository (scripts/setup-github.sh sets them).
+  TF_VAR_admin_cidrs: ${{ secrets.ADMIN_CIDRS }}
+  TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+  TF_VAR_pipeline_ssh_public_key: ${{ vars.PIPELINE_SSH_PUBLIC_KEY }}
+
+jobs:
+  # --- Static checks: no AWS access ---------------------------------------------------
+  checks:
+    name: Format, validation, tests, Checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff terraform
+
+      - name: Validate the foundation stack
+        run: |
+          terraform -chdir=terraform/bootstrap init -input=false -backend=false
+          terraform -chdir=terraform/bootstrap validate
+
+      - name: Validate the platform stack
+        run: |
+          terraform -chdir=terraform/platform init -input=false -backend=false
+          terraform -chdir=terraform/platform validate
+
+      - name: Offline tests (mocked AWS provider)
+        run: TF_WORKSPACE=preprod terraform -chdir=terraform/platform test
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Security analysis (Checkov)
+        run: |
+          pip install --quiet "checkov==${CHECKOV_VERSION}"
+          checkov -d terraform/platform --config-file terraform/platform/.checkov.yaml
+
+  # --- Plan of each environment -------------------------------------------------------
+  # Both environments in one job, one after the other: the apply jobs below read the
+  # result of each one.
+  plan:
+    name: Plan
+    needs: checks
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for AWS
+      pull-requests: write # plan comments
+    outputs:
+      preprod-apply: ${{ steps.plan-preprod.outputs.exists == 'true' && steps.plan-preprod.outputs.changes == 'true' }}
+      prod-apply: ${{ steps.plan-prod.outputs.exists == 'true' && steps.plan-prod.outputs.changes == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-infra-plan
+          role-session-name: infra-plan-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Plan preprod
+        id: plan-preprod
+        run: bash scripts/ci/terraform-plan.sh preprod "$RUNNER_TEMP/plan-preprod"
+
+      - name: Plan prod
+        id: plan-prod
+        run: bash scripts/ci/terraform-plan.sh prod "$RUNNER_TEMP/plan-prod"
+
+      - name: Summary
+        env:
+          PREPROD_EXISTS: ${{ steps.plan-preprod.outputs.exists }}
+          PROD_EXISTS: ${{ steps.plan-prod.outputs.exists }}
+        run: |
+          {
+            echo "| Environment | Created | Plan |"
+            echo "| --- | --- | --- |"
+            echo "| preprod | $PREPROD_EXISTS | $(cat "$RUNNER_TEMP/plan-preprod/summary") |"
+            echo "| prod | $PROD_EXISTS | $(cat "$RUNNER_TEMP/plan-prod/summary") |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for env in preprod prod; do
+            exists_var="${env^^}_EXISTS"
+            if [[ "${!exists_var}" != true ]]; then
+              echo "::notice::$env is not created: nothing applied (create it by a manual run, or make up)."
+            fi
+          done
+
+      - name: Comment the plans on the pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        env:
+          PREPROD_EXISTS: ${{ steps.plan-preprod.outputs.exists }}
+          PROD_EXISTS: ${{ steps.plan-prod.outputs.exists }}
+        with:
+          script: |
+            const fs = require('fs');
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number, per_page: 100,
+            });
+            for (const env of ['preprod', 'prod']) {
+              const dir = `${process.env.RUNNER_TEMP}/plan-${env}`;
+              const marker = `<!-- terraform-plan-${env} -->`;
+              const summary = fs.readFileSync(`${dir}/summary`, 'utf8').trim();
+              let plan = fs.readFileSync(`${dir}/plan.txt`, 'utf8');
+              // A comment holds 65,536 characters at most: the full plan stays in the job log.
+              const limit = 60000;
+              if (plan.length > limit) {
+                plan = plan.slice(0, limit) + '\n... (truncated, full plan in the job log)';
+              }
+              const state = process.env[`${env.toUpperCase()}_EXISTS`] === 'true'
+                ? 'environment created: applied after the merge, once approved'
+                : 'environment not created: nothing is applied after the merge';
+              const body = [
+                marker,
+                `### Terraform plan · \`${env}\``,
+                `**${summary}** (${state})`,
+                '',
+                `Commit ${context.payload.pull_request.head.sha.slice(0, 12)} · [run](${runUrl})`,
+                '',
+                '<details><summary>Plan</summary>',
+                '',
+                '```',
+                plan,
+                '```',
+                '</details>',
+              ].join('\n');
+              const previous = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+              if (previous) {
+                await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
+              } else {
+                await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+              }
+            }
+
+  # --- Apply after approval (push on main) --------------------------------------------
+  # The approval is given on the GitHub environment <env>-infra, after reading the plan
+  # of the job above (log and summary). The plan is computed again here, on the same
+  # commit: the saved plan holds the variable values and is not shared as an artifact
+  # of a public repository. A run that applies nothing never asks for an approval.
+  apply-preprod:
+    name: Apply preprod
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.outputs.preprod-apply == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: preprod-infra
+    concurrency:
+      group: terraform-preprod
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-infra-apply
+          role-session-name: infra-apply-${{ github.run_id }}
+          mask-aws-account-id: true
+      - name: Plan and apply
+        run: |
+          bash scripts/ci/terraform-plan.sh preprod "$RUNNER_TEMP/plan"
+          start=$(date +%s)
+          terraform -chdir=terraform/platform apply -input=false -no-color "$RUNNER_TEMP/plan/tfplan"
+          echo "Applied to preprod in $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Production after preproduction (when preproduction had something to apply).
+  apply-prod:
+    name: Apply prod
+    needs: [plan, apply-preprod]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.plan.outputs.prod-apply == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.apply-preprod.result)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: prod-infra
+    concurrency:
+      group: terraform-prod
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-infra-apply
+          role-session-name: infra-apply-${{ github.run_id }}
+          mask-aws-account-id: true
+      - name: Plan and apply
+        run: |
+          bash scripts/ci/terraform-plan.sh prod "$RUNNER_TEMP/plan"
+          start=$(date +%s)
+          terraform -chdir=terraform/platform apply -input=false -no-color "$RUNNER_TEMP/plan/tfplan"
+          echo "Applied to prod in $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # --- Manual run: create or destroy one environment ----------------------------------
+  manual:
+    name: ${{ inputs.action }} ${{ inputs.environment }}
+    needs: checks
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}-infra
+    concurrency:
+      group: terraform-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      ENV_NAME: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-infra-apply
+          role-session-name: infra-${{ inputs.action }}-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Plan (${{ inputs.action }})
+        run: bash scripts/ci/terraform-plan.sh "$ENV_NAME" "$RUNNER_TEMP/plan" ${{ inputs.action == 'destroy' && 'destroy' || 'plan' }}
+
+      - name: Apply (timed, OBJ2)
+        run: |
+          start=$(date +%s)
+          echo "== ${{ inputs.action }} $ENV_NAME started $(date -Iseconds)"
+          terraform -chdir=terraform/platform apply -input=false -no-color "$RUNNER_TEMP/plan/tfplan"
+          echo "== ${{ inputs.action }} $ENV_NAME finished $(date -Iseconds), $(( $(date +%s) - start )) s" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Same clean-up as "make down": EBS volumes of the cluster, then the check that no
+      # billable resource is left (the output must be empty).
+      - name: Delete the cluster volumes and check billable resources
+        if: inputs.action == 'destroy'
+        run: |
+          bash scripts/delete-volumes.sh "$ENV_NAME" "" "$AWS_REGION"
+          # The other environment may still run: what is left is reported, not an error.
+          account=$(aws sts get-caller-identity --query Account --output text)
+          if ! bash scripts/check-billable.sh "" "$AWS_REGION" > "$RUNNER_TEMP/billable.txt"; then
+            echo "::warning::Billable resources are still present (another environment?), see the log."
+          fi
+          sed "s/$account/<account-id>/g" "$RUNNER_TEMP/billable.txt"

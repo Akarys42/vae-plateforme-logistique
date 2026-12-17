@@ -1,0 +1,169 @@
+# Reusable workflow of the app pipeline: Helm deployment of one
+# image tag to one environment, through an SSH tunnel to the bastion, as
+# "make app-deploy" does from the workstation.
+#
+# Kubernetes access: a one-hour token of the app-deployer service account, whose Role
+# only covers the objects of the chart in the app namespace (SEC4); no cluster
+# credential is stored in GitHub (scripts/ci/cluster-access.sh).
+# Automatic rollback (HA9): helm upgrade --rollback-on-failure (Helm 4 name of
+# --atomic) puts the previous release back if the new one does not become ready.
+name: app-deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      image-tag:
+        type: string
+        required: true
+      break-release:
+        description: Deploy a deliberately broken release (demonstration of the automatic rollback)
+        type: boolean
+        default: false
+    outputs:
+      deployed:
+        description: true when the release was deployed, false when the environment does not exist
+        value: ${{ jobs.deploy.outputs.deployed }}
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: ${{ inputs.environment }}
+      url: https://${{ inputs.environment }}.vae-ambre-bertucci.eu
+    concurrency:
+      group: cluster-${{ inputs.environment }}
+      cancel-in-progress: false
+    outputs:
+      deployed: ${{ steps.find.outputs.deployed }}
+    env:
+      ENV_NAME: ${{ inputs.environment }}
+      IMAGE_TAG: ${{ inputs.image-tag }}
+      AWS_REGION: eu-west-3
+      HELM_VERSION: v4.3.3 # same as the platform pipeline and the workstation
+      KUBECONFIG: ${{ github.workspace }}/.kube/config
+      CHART: helm/logistics
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-app
+          role-session-name: app-deploy-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      # Environments are destroyed between work sessions: a missing one is not an error.
+      - name: Check that the environment exists
+        id: find
+        run: |
+          count=$(aws ec2 describe-instances --output text \
+            --filters Name=tag:Project,Values=vae-plateforme-logistique "Name=tag:Environment,Values=$ENV_NAME" \
+                      Name=tag:Role,Values=bastion Name=instance-state-name,Values=running \
+            --query 'length(Reservations[].Instances[])')
+          if [[ "$count" -eq 0 ]]; then
+            echo "::notice::$ENV_NAME is not created: nothing deployed."
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          test -f "$CHART/environments/$ENV_NAME.secrets.yaml" || {
+            echo "::error::Missing $CHART/environments/$ENV_NAME.secrets.yaml: run make app-seal and commit it."
+            exit 1
+          }
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/setup-helm@v5
+        if: steps.find.outputs.deployed == 'true'
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Write the pipeline SSH key
+        if: steps.find.outputs.deployed == 'true'
+        env:
+          PIPELINE_SSH_PRIVATE_KEY: ${{ secrets.PIPELINE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$PIPELINE_SSH_PRIVATE_KEY" > ~/.ssh/vae-pipeline
+          chmod 600 ~/.ssh/vae-pipeline
+
+      - name: Allow the runner on the bastion
+        if: steps.find.outputs.deployed == 'true'
+        run: bash scripts/ci/runner-access.sh open "$ENV_NAME"
+
+      - name: Tunnel and app-deployer token
+        if: steps.find.outputs.deployed == 'true'
+        run: bash scripts/ci/cluster-access.sh "$ENV_NAME" ~/.ssh/vae-pipeline "$KUBECONFIG"
+
+      - name: helm upgrade (timed, OBJ3; rollback on failure, HA9)
+        if: steps.find.outputs.deployed == 'true'
+        env:
+          BREAK_RELEASE: ${{ inputs.break-release }}
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          args=(--values "$CHART/environments/$ENV_NAME.yaml"
+                --values "$CHART/environments/$ENV_NAME.secrets.yaml"
+                --set "global.imageRegistry=$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+                --set "global.imageTag=$IMAGE_TAG"
+                --set "database.backup.bucket=vae-plateforme-logistique-env-$ENV_NAME-backups-$account"
+                --rollback-on-failure --wait --timeout 15m)
+          if [[ "$BREAK_RELEASE" == true ]]; then
+            # Rollback demonstration: an invalid log level makes the API exit at start-up. The new
+            # replicas never become ready, the old ones keep serving (maxUnavailable 0),
+            # and Helm rolls the release back after the (shorter) timeout.
+            echo "::warning::Deliberately broken release (api.logLevel=broken-on-purpose): a rollback is expected."
+            args+=(--set api.logLevel=broken-on-purpose --timeout 5m)
+          fi
+          echo "== deploy $IMAGE_TAG to $ENV_NAME started $(date -Iseconds)"
+          start=$(date +%s)
+          set +e
+          helm upgrade logistics "$CHART" --install --namespace app "${args[@]}"
+          rc=$?
+          set -e
+          duration=$(( $(date +%s) - start ))
+          echo "== deploy finished $(date -Iseconds), $duration s, exit code $rc"
+          helm history logistics --namespace app --max 5
+          {
+            echo "### Deployment to $ENV_NAME"
+            echo "Image tag \`$IMAGE_TAG\`, $duration s, $([[ $rc -eq 0 ]] && echo deployed || echo 'failed, rolled back')."
+            echo
+            echo '```'
+            helm history logistics --namespace app --max 5
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::The release did not become ready and was rolled back to the previous revision."
+            kubectl --namespace app get pods -o wide || true
+            kubectl --namespace app get events --sort-by=.lastTimestamp | tail -20 || true
+          fi
+          exit $rc
+
+      # The public page answers with the deployed version. The certificate may come
+      # from the Let's Encrypt staging authority (preprod): it is not checked here.
+      - name: Check the deployed version from the Internet
+        if: steps.find.outputs.deployed == 'true'
+        run: |
+          host=$(sed -n 's/^host: *//p' "$CHART/environments/$ENV_NAME.yaml" | tr -d '"')
+          for _ in $(seq 12); do
+            version=$(curl -fsS --insecure "https://$host/api/version" || true)
+            if grep -q "$IMAGE_TAG" <<< "$version"; then
+              echo "https://$host/api/version: $version"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::https://$host/api/version does not answer with $IMAGE_TAG (last answer: ${version:-none})."
+          exit 1
+
+      - name: Remove the runner from the bastion
+        if: always() && steps.find.outputs.deployed == 'true'
+        run: bash scripts/ci/runner-access.sh close "$ENV_NAME"

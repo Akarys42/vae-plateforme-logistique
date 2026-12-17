@@ -1,0 +1,203 @@
+# App pipeline (C3 C7 C8, BF7): from the code to production.
+#
+#   pull request         tests, chart checks, image build and Trivy analysis;
+#   push on main, tag v* the same, then push of the images to ECR, deployment to
+#                        preprod, manual approval (GitHub environment prod), deployment
+#                        to prod; environments that are not created are skipped;
+#   manual run           the same from main, optionally with a deliberately broken
+#                        release to show the automatic rollback.
+#
+# Images are tagged with the commit (12 characters) and the ECR repositories are
+# immutable: the image tested and analysed here is the one deployed everywhere.
+name: app
+
+on:
+  pull_request:
+    paths:
+      - app/**
+      - helm/logistics/**
+      - scripts/ci/**
+      - .github/workflows/app.yml
+      - .github/workflows/app-deploy.yml
+  push:
+    branches: [main]
+    tags: ["v*"] # path filters do not apply to tags: a tag always ships
+    paths:
+      - app/**
+      - helm/logistics/**
+      - scripts/ci/**
+      - .github/workflows/app.yml
+      - .github/workflows/app-deploy.yml
+  workflow_dispatch:
+    inputs:
+      break-release:
+        description: "Rollback demonstration: broken release to preprod (rollback expected, prod untouched)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-west-3
+  KUBECONFORM_VERSION: v0.8.0
+  HELM_VERSION: v4.3.3
+
+jobs:
+  tag:
+    name: Image tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: API tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tests in the build image (make app-test)
+        run: make app-test
+
+  chart:
+    name: Chart lint and schemas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kubeconform
+        run: |
+          base=https://github.com/yannh/kubeconform/releases/download
+          curl -fsSL "$base/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin kubeconform
+      - name: helm lint, rendering and schema validation (make app-lint)
+        run: make app-lint
+
+  # Build and analysis: Trivy fails the pipeline on a critical vulnerability that has a
+  # fix (make app-scan). The images are passed to the next jobs as an artifact, so the
+  # pushed image is exactly the analysed one.
+  build:
+    name: Build and Trivy
+    needs: [tag, test]
+    runs-on: ubuntu-latest
+    env:
+      APP_TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the images (make app-build)
+        run: make app-build APP_TAG="$APP_TAG"
+
+      - name: Trivy analysis, blocking on a critical vulnerability (make app-scan)
+        run: make app-scan APP_TAG="$APP_TAG"
+
+      - name: Keep the Trivy reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-${{ env.APP_TAG }}
+          path: .logs/trivy-*.txt
+          if-no-files-found: ignore
+
+      - name: Save the images
+        if: github.event_name != 'pull_request'
+        run: docker save "logistics-api:$APP_TAG" "logistics-front:$APP_TAG" | gzip > "$RUNNER_TEMP/images.tar.gz"
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: images-${{ env.APP_TAG }}
+          path: ${{ runner.temp }}/images.tar.gz
+          retention-days: 1
+
+  push:
+    name: Push to ECR
+    needs: [tag, build, chart]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    # The app role is only trusted from the preprod and prod environments.
+    environment: preprod
+    env:
+      APP_TAG: ${{ needs.tag.outputs.tag }}
+    outputs:
+      preprod: ${{ steps.find.outputs.preprod }}
+      prod: ${{ steps.find.outputs.prod }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: images-${{ env.APP_TAG }}
+          path: ${{ runner.temp }}
+
+      - name: Load the images
+        run: gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-app
+          role-session-name: app-push-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      # The ECR token stays in a temporary Docker configuration, deleted at the end.
+      - name: Push the images (immutable tags)
+        run: |
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com"
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          for component in api front; do
+            if aws ecr describe-images --repository-name "vae/$component" --image-ids "imageTag=$APP_TAG" >/dev/null 2>&1; then
+              echo "vae/$component:$APP_TAG already in ECR (immutable): kept."
+              continue
+            fi
+            docker tag "logistics-$component:$APP_TAG" "$registry/vae/$component:$APP_TAG"
+            docker push "$registry/vae/$component:$APP_TAG"
+          done
+          docker logout "$registry"
+
+      # Environments are destroyed between work sessions: the deployment jobs only run
+      # for those that exist, so no approval is asked for a missing production.
+      - name: Find the environments
+        id: find
+        run: |
+          for env in preprod prod; do
+            count=$(aws ec2 describe-instances --output text \
+              --filters Name=tag:Project,Values=vae-plateforme-logistique "Name=tag:Environment,Values=$env" \
+                        Name=tag:Role,Values=bastion Name=instance-state-name,Values=running \
+              --query 'length(Reservations[].Instances[])')
+            exists=$([[ "$count" -gt 0 ]] && echo true || echo false)
+            [[ "$exists" == true ]] || echo "::notice::$env is not created: not deployed."
+            echo "$env=$exists" >> "$GITHUB_OUTPUT"
+          done
+
+  deploy-preprod:
+    name: Preprod
+    needs: [tag, push]
+    if: needs.push.outputs.preprod == 'true'
+    uses: ./.github/workflows/app-deploy.yml
+    with:
+      environment: preprod
+      image-tag: ${{ needs.tag.outputs.tag }}
+      break-release: ${{ github.event_name == 'workflow_dispatch' && inputs.break-release }}
+    secrets: inherit
+
+  # Manual approval: the GitHub environment prod has a required reviewer. Only a release
+  # deployed and checked in preprod goes on, never the broken demonstration release.
+  deploy-prod:
+    name: Prod
+    needs: [tag, push, deploy-preprod]
+    if: >-
+      needs.push.outputs.prod == 'true' &&
+      needs.deploy-preprod.outputs.deployed == 'true' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.break-release)
+    uses: ./.github/workflows/app-deploy.yml
+    with:
+      environment: prod
+      image-tag: ${{ needs.tag.outputs.tag }}
+    secrets: inherit

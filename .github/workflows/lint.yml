@@ -1,0 +1,39 @@
+# Checks of the pipeline code itself (phase 6): workflows (actionlint) and shell
+# scripts (shellcheck), on every pull request and on main. No AWS access.
+name: lint
+
+on:
+  pull_request:
+    paths:
+      - .github/**
+      - scripts/**
+  push:
+    branches: [main]
+    paths:
+      - .github/**
+      - scripts/**
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: actionlint and shellcheck
+    runs-on: ubuntu-latest
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install actionlint
+        run: |
+          base=https://github.com/rhysd/actionlint/releases/download
+          curl -fsSL "$base/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" actionlint
+
+      - name: actionlint (shellcheck included for the run steps)
+        run: |
+          "$RUNNER_TEMP/actionlint" -color
+
+      - name: shellcheck of the scripts
+        run: shellcheck scripts/*.sh scripts/ci/*.sh

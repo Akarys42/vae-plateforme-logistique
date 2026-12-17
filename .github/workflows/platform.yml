@@ -1,0 +1,179 @@
+# Platform pipeline (phase 6, C1 C8): the Kubernetes resources of the cluster, installed
+# by Helm through helmfile (helm/platform): namespaces, security, ingress, certificates,
+# storage, secrets, database operator and monitoring. Runs after the config pipeline
+# (Ansible creates the cluster), before the app pipeline (application chart).
+#
+#   pull request   helm lint of every release, rendering with fake secrets and schema
+#                  validation (kubeconform), promtool on the monitoring rules and
+#                  dashboards: no AWS access;
+#   push on main   for each environment that exists: helmfile diff, then helmfile apply
+#                  through the bastion; preprod first, then prod, whose GitHub environment
+#                  asks for an approval before the diff and again before the apply;
+#   manual run     one environment, with or without diff first.
+name: platform
+
+on:
+  pull_request:
+    paths:
+      - helm/platform/**
+      - scripts/install-helmfile.sh
+      - scripts/monitoring-lint.sh
+      - scripts/ci/cluster-access.sh
+      - scripts/ci/runner-access.sh
+      - .github/workflows/platform.yml
+      - .github/workflows/helmfile-run.yml
+  push:
+    branches: [main]
+    paths:
+      - helm/platform/**
+      - scripts/install-helmfile.sh
+      - scripts/monitoring-lint.sh
+      - scripts/ci/cluster-access.sh
+      - scripts/ci/runner-access.sh
+      - .github/workflows/platform.yml
+      - .github/workflows/helmfile-run.yml
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        type: choice
+        options: [preprod, prod]
+        default: preprod
+      diff:
+        description: helmfile diff before the apply
+        type: boolean
+        default: true
+      helmfile-args:
+        description: Extra helmfile arguments, e.g. --selector name=kube-prometheus-stack
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  HELM_VERSION: v4.3.3
+  KUBECONFORM_VERSION: v0.8.0
+
+jobs:
+  lint:
+    name: Rendering, schemas and monitoring rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install helmfile, helm-diff and kubeconform
+        run: |
+          bash scripts/install-helmfile.sh "$RUNNER_TEMP/bin"
+          base=https://github.com/yannh/kubeconform/releases/download
+          curl -fsSL "$base/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/bin" kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: helm lint, rendering and schema validation (make platform-lint)
+        run: make platform-lint
+
+      # Phase 7: rules, their unit tests and the dashboard queries, with the promtool of
+      # the Prometheus release (checked against its published SHA-256).
+      - name: Monitoring rules and dashboards (promtool)
+        env:
+          PROMETHEUS_VERSION: 3.17.0
+          PROMETHEUS_SHA256: 9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
+        run: |
+          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/$archive"
+          echo "$PROMETHEUS_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" --strip-components=1 \
+            "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          PROMTOOL="$RUNNER_TEMP/promtool" scripts/monitoring-lint.sh
+
+  # Which environments exist (running bastion): read-only role, no GitHub environment,
+  # so no approval is asked for an environment that is not even created.
+  environments:
+    name: Find the environments
+    needs: lint
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      preprod: ${{ steps.find.outputs.preprod }}
+      prod: ${{ steps.find.outputs.prod }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: eu-west-3
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-infra-plan
+          role-session-name: platform-find-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Look for a running bastion in each environment
+        id: find
+        env:
+          SELECTED: ${{ inputs.environment }}
+        run: |
+          for env in preprod prod; do
+            count=$(aws ec2 describe-instances --output text \
+              --filters Name=tag:Project,Values=vae-plateforme-logistique "Name=tag:Environment,Values=$env" \
+                        Name=tag:Role,Values=bastion Name=instance-state-name,Values=running \
+              --query 'length(Reservations[].Instances[])')
+            run=false
+            # Push: every environment that exists. Manual run: the selected one only.
+            if [[ "$count" -gt 0 && ( "$GITHUB_EVENT_NAME" == push || "$SELECTED" == "$env" ) ]]; then run=true; fi
+            if [[ "$count" -eq 0 ]]; then echo "::notice::$env is not created: not changed."; fi
+            echo "$env=$run" >> "$GITHUB_OUTPUT"
+          done
+
+  preprod-diff:
+    needs: environments
+    if: needs.environments.outputs.preprod == 'true' && (github.event_name == 'push' || inputs.diff)
+    uses: ./.github/workflows/helmfile-run.yml
+    with:
+      environment: preprod
+      mode: diff
+      helmfile-args: ${{ inputs.helmfile-args }}
+    secrets: inherit
+
+  preprod-apply:
+    needs: [environments, preprod-diff]
+    if: >-
+      !cancelled() && needs.environments.outputs.preprod == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.preprod-diff.result)
+    uses: ./.github/workflows/helmfile-run.yml
+    with:
+      environment: preprod
+      mode: apply
+      helmfile-args: ${{ inputs.helmfile-args }}
+    secrets: inherit
+
+  prod-diff:
+    needs: [environments, preprod-apply]
+    if: >-
+      !cancelled() && needs.environments.outputs.prod == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.preprod-apply.result) &&
+      (github.event_name == 'push' || inputs.diff)
+    uses: ./.github/workflows/helmfile-run.yml
+    with:
+      environment: prod
+      mode: diff
+      helmfile-args: ${{ inputs.helmfile-args }}
+    secrets: inherit
+
+  prod-apply:
+    needs: [environments, preprod-apply, prod-diff]
+    if: >-
+      !cancelled() && needs.environments.outputs.prod == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.preprod-apply.result) &&
+      contains(fromJSON('["success", "skipped"]'), needs.prod-diff.result)
+    uses: ./.github/workflows/helmfile-run.yml
+    with:
+      environment: prod
+      mode: apply
+      helmfile-args: ${{ inputs.helmfile-args }}
+    secrets: inherit

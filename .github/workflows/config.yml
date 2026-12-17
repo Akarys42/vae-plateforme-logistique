@@ -1,0 +1,169 @@
+# Config pipeline (C1 C8): the Ansible code that configures the servers and
+# creates the Kubernetes cluster. What runs inside the cluster is installed by the
+# platform pipeline (helm/platform, platform.yml).
+#
+#   pull request   ansible-lint (production profile) and syntax check: no AWS access;
+#   push on main   for each environment that exists: dry run (--check --diff), then the
+#                  real run through the bastion; preprod first, then prod, whose GitHub
+#                  environment asks for an approval before the dry run and again before
+#                  the real run, once the dry run has been read;
+#   manual run     one environment, with or without dry run (a new environment, just
+#                  created by the infra pipeline, cannot be dry-run: nothing exists yet).
+name: config
+
+on:
+  pull_request:
+    paths:
+      - ansible/**
+      - scripts/ci/runner-access.sh
+      - .github/workflows/config.yml
+      - .github/workflows/ansible-run.yml
+  push:
+    branches: [main]
+    paths:
+      - ansible/**
+      - scripts/ci/runner-access.sh
+      - .github/workflows/config.yml
+      - .github/workflows/ansible-run.yml
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        type: choice
+        options: [preprod, prod]
+        default: preprod
+      dry-run:
+        description: Dry run (--check --diff) before the real run
+        type: boolean
+        default: true
+      ansible-args:
+        description: Extra ansible-playbook arguments, e.g. --tags hardening
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: ansible-lint and syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: ansible/requirements.txt
+
+      - name: Install ansible-core and ansible-lint
+        run: pip install --quiet -r ansible/requirements.txt
+
+      - name: Install the Ansible collections
+        working-directory: ansible
+        env:
+          ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
+        run: ansible-galaxy collection install -r requirements.yml -p .ansible/collections
+
+      - name: ansible-lint (production profile)
+        working-directory: ansible
+        env:
+          ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
+        run: ansible-lint
+
+      # No inventory (the dynamic one needs AWS): the playbooks are only parsed.
+      - name: Syntax check
+        working-directory: ansible
+        env:
+          ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
+        run: |
+          for playbook in site.yml audit.yml; do
+            ansible-playbook --syntax-check -i localhost, "$playbook"
+          done
+
+  # Which environments exist (running bastion): read-only role, no GitHub environment,
+  # so no approval is asked for an environment that is not even created.
+  environments:
+    name: Find the environments
+    needs: lint
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      preprod: ${{ steps.find.outputs.preprod }}
+      prod: ${{ steps.find.outputs.prod }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: eu-west-3
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-infra-plan
+          role-session-name: config-find-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Look for a running bastion in each environment
+        id: find
+        env:
+          SELECTED: ${{ inputs.environment }}
+        run: |
+          for env in preprod prod; do
+            count=$(aws ec2 describe-instances --output text \
+              --filters Name=tag:Project,Values=vae-plateforme-logistique "Name=tag:Environment,Values=$env" \
+                        Name=tag:Role,Values=bastion Name=instance-state-name,Values=running \
+              --query 'length(Reservations[].Instances[])')
+            run=false
+            # Push: every environment that exists. Manual run: the selected one only.
+            if [[ "$count" -gt 0 && ( "$GITHUB_EVENT_NAME" == push || "$SELECTED" == "$env" ) ]]; then run=true; fi
+            if [[ "$count" -eq 0 ]]; then echo "::notice::$env is not created: not configured."; fi
+            echo "$env=$run" >> "$GITHUB_OUTPUT"
+          done
+
+  preprod-check:
+    needs: environments
+    if: needs.environments.outputs.preprod == 'true' && (github.event_name == 'push' || inputs.dry-run)
+    uses: ./.github/workflows/ansible-run.yml
+    with:
+      environment: preprod
+      mode: check
+      ansible-args: ${{ inputs.ansible-args }}
+    secrets: inherit
+
+  preprod-apply:
+    needs: [environments, preprod-check]
+    if: >-
+      !cancelled() && needs.environments.outputs.preprod == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.preprod-check.result)
+    uses: ./.github/workflows/ansible-run.yml
+    with:
+      environment: preprod
+      mode: apply
+      ansible-args: ${{ inputs.ansible-args }}
+    secrets: inherit
+
+  prod-check:
+    needs: [environments, preprod-apply]
+    if: >-
+      !cancelled() && needs.environments.outputs.prod == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.preprod-apply.result) &&
+      (github.event_name == 'push' || inputs.dry-run)
+    uses: ./.github/workflows/ansible-run.yml
+    with:
+      environment: prod
+      mode: check
+      ansible-args: ${{ inputs.ansible-args }}
+    secrets: inherit
+
+  prod-apply:
+    needs: [environments, preprod-apply, prod-check]
+    if: >-
+      !cancelled() && needs.environments.outputs.prod == 'true' &&
+      contains(fromJSON('["success", "skipped"]'), needs.preprod-apply.result) &&
+      contains(fromJSON('["success", "skipped"]'), needs.prod-check.result)
+    uses: ./.github/workflows/ansible-run.yml
+    with:
+      environment: prod
+      mode: apply
+      ansible-args: ${{ inputs.ansible-args }}
+    secrets: inherit

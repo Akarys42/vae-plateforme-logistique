@@ -1,0 +1,108 @@
+# Reusable workflow of the platform pipeline (phase 6): one helmfile run on one
+# environment, through an SSH tunnel to the bastion, as "make platform" does from the
+# workstation.
+#   mode diff    helmfile diff: what would change, nothing is changed;
+#   mode apply   helmfile apply: upgrade the releases that differ from the cluster.
+# The GitHub environment (preprod or prod) gives the secrets (pipeline SSH key, vault
+# password) and, for prod, asks for an approval before the job starts.
+#
+# Kubernetes access: a one-hour token of the platform-deployer service account (created
+# by Ansible with the cluster); no cluster credential is stored in GitHub.
+name: helmfile-run
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      mode:
+        type: string
+        required: true
+      helmfile-args:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: ${{ inputs.mode == 'diff' && 'Diff' || 'Apply' }} ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
+    # One job at a time on the servers of an environment (Ansible, Helm, bastion rule).
+    concurrency:
+      group: cluster-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      ENV_NAME: ${{ inputs.environment }}
+      AWS_REGION: eu-west-3
+      HELM_VERSION: v4.3.3
+      KUBECONFIG: ${{ github.workspace }}/.kube/config
+    steps:
+      - uses: actions/checkout@v7
+
+      # ansible-vault reads the secrets of the environment for helmfile.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: ansible/requirements.txt
+
+      - name: Install Ansible
+        run: pip install --quiet -r ansible/requirements.txt
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install helmfile and helm-diff (make helm-deps)
+        run: |
+          bash scripts/install-helmfile.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipelines/vae-plateforme-logistique-config
+          role-session-name: platform-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Write the pipeline SSH key and the vault password
+        env:
+          PIPELINE_SSH_PRIVATE_KEY: ${{ secrets.PIPELINE_SSH_PRIVATE_KEY }}
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: |
+          install -d -m 700 ~/.ssh ~/.config/vae-plateforme
+          printf '%s\n' "$PIPELINE_SSH_PRIVATE_KEY" > ~/.ssh/vae-pipeline
+          printf '%s' "$ANSIBLE_VAULT_PASSWORD" > ~/.config/vae-plateforme/vault-password
+          chmod 600 ~/.ssh/vae-pipeline ~/.config/vae-plateforme/vault-password
+
+      - name: Allow the runner on the bastion
+        run: bash scripts/ci/runner-access.sh open "$ENV_NAME"
+
+      - name: Tunnel and platform-deployer token
+        run: bash scripts/ci/cluster-access.sh "$ENV_NAME" ~/.ssh/vae-pipeline "$KUBECONFIG" kube-system/platform-deployer
+
+      # Secrets are left out of the displayed changes (public logs).
+      - name: helmfile ${{ inputs.mode }}
+        working-directory: helm/platform
+        env:
+          ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
+          ANSIBLE_VAULT_PASSWORD_FILE: /home/runner/.config/vae-plateforme/vault-password
+          MODE: ${{ inputs.mode }}
+          EXTRA_ARGS: ${{ inputs.helmfile-args }}
+        run: |
+          start=$(date +%s)
+          # shellcheck disable=SC2086  # option list
+          helmfile --environment "$ENV_NAME" "$MODE" --suppress-secrets --skip-diff-validation-on-install --context 3 $EXTRA_ARGS
+          echo "$MODE $ENV_NAME in $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the runner from the bastion
+        if: always()
+        run: bash scripts/ci/runner-access.sh close "$ENV_NAME"
